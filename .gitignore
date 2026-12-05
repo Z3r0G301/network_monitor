@@ -12,6 +12,7 @@ data/*.sqlite3-shm
 /bitacora.md
 /progress.md
 /docs/superpowers/
+/local/
 
 # Deployment- and developer-local configuration.
 *.env
