@@ -1,0 +1,259 @@
+"""Servidor HTTP y contrato JSON del monitor."""
+
+import json
+import logging
+import sqlite3
+import ssl
+import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from .store import utc_iso
+from .admin import AdminStore
+
+
+def make_handler(store, static_dir, config=None, admin=None, auth=None, monitor=None):
+    """Crea un handler ligado a una instancia concreta de HostStore."""
+    class Handler(BaseHTTPRequestHandler):
+        """Expone la API de estado y los recursos estáticos del frontend."""
+
+        def _json(self, status, payload, headers=None):
+            body = json.dumps(payload).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            for name, value in (headers or {}).items():
+                self.send_header(name, value)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _auth_session(self):
+            # Even if a handler is accidentally mounted on plain HTTP, it
+            # cannot create/use an administrative session or perform writes.
+            if not auth or not admin or not isinstance(self.connection, ssl.SSLSocket) or not auth.host_ok(self.headers):
+                return None
+            return auth.session(self.headers)
+
+        def _request_json(self):
+            if self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower() != "application/json" or self.headers.get("Transfer-Encoding"):
+                raise ValueError("JSON required")
+            lengths = self.headers.get_all("Content-Length", [])
+            if len(lengths) != 1 or not lengths[0].isdigit() or not 0 < int(lengths[0]) <= 4096:
+                self.close_connection = True
+                raise ValueError("invalid body length")
+            payload = json.loads(self.rfile.read(int(lengths[0])))
+            if not isinstance(payload, dict):
+                raise ValueError("JSON object required")
+            return payload
+
+        def _asset(self, name, content_type):
+            body = (static_dir / name).read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):  # noqa: N802
+            if self.path == "/api/auth/session":
+                try:
+                    current = self._auth_session()
+                    self._json(200, {"configured": bool(auth and admin and admin.has_admin()), "authenticated": bool(current), "csrf_token": current[1]["csrf"] if current else None})
+                except sqlite3.Error:
+                    self._json(503, {"error":"authentication unavailable"})
+                return
+            if self.path == "/api/probes/stream":
+                if not monitor:
+                    self._json(503, {"error": "probe telemetry unavailable"})
+                    return
+                try:
+                    cursor = int(self.headers.get("Last-Event-ID", "0") or 0)
+                except ValueError:
+                    cursor = 0
+                self.close_connection = True
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-cache, no-store")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                deadline = time.monotonic() + 30
+                try:
+                    while time.monotonic() < deadline:
+                        events = monitor.probe_events_since(cursor, timeout=1)
+                        if not events:
+                            self.wfile.write(b": keep-alive\n\n")
+                            self.wfile.flush()
+                            continue
+                        for event in events:
+                            cursor = event["event_id"]
+                            event_type = event.get("type", "probe")
+                            body = json.dumps(event, separators=(",", ":"), ensure_ascii=False)
+                            self.wfile.write(f"id: {cursor}\nevent: {event_type}\ndata: {body}\n\n".encode())
+                        self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    pass
+                return
+            if self.path == "/api/state":
+                now = time.time()
+                agent = monitor.status_snapshot() if monitor else {"cycle_id": 0, "scanning": False, "scan_status": "UNKNOWN", "heartbeat_at": None, "heartbeat_at_iso": None, "last_probe_activity_at": None, "last_probe_activity_at_iso": None, "stale_after_seconds": 15, "last_error": None, "recent_probes": []}
+                self._json(200, {"generated_at": now, "generated_at_iso": utc_iso(now), "network": store.network, "agent": agent, "hosts": store.active_hosts(), "events": store.events()})
+                return
+            if self.path == "/api/config":
+                snapshot = config.public_snapshot() if config else {"read_only": True, "timestamp_storage": "UTC", "network": store.network}
+                snapshot["administration"] = AdminStore.unavailable_snapshot()
+                if admin:
+                    try:
+                        snapshot["administration"] = admin.public_snapshot(config)
+                    except (sqlite3.Error, ValueError, TypeError, OverflowError, OSError):
+                        # A failed diagnostic read must leave the public runtime
+                        # settings usable, without serializing the exception.
+                        pass
+                self._json(200, snapshot)
+                return
+            assets = {"/": ("index.html", "text/html; charset=utf-8"), "/index.html": ("index.html", "text/html; charset=utf-8"), "/settings": ("settings.html", "text/html; charset=utf-8"), "/topology": ("topology.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"), "/settings.js": ("settings.js", "text/javascript; charset=utf-8"), "/topology.js": ("topology.js", "text/javascript; charset=utf-8"), "/topology-page.js": ("topology-page.js", "text/javascript; charset=utf-8"), "/query-engine.js": ("query-engine.js", "text/javascript; charset=utf-8"), "/styles.css": ("styles.css", "text/css; charset=utf-8")}
+            if self.path in assets:
+                self._asset(*assets[self.path])
+                return
+            self.send_error(404)
+
+        def do_PUT(self):  # noqa: N802
+            prefix, suffix = "/api/hosts/", "/description"
+            if not (self.path.startswith(prefix) and self.path.endswith(suffix)):
+                self.send_error(404)
+                return
+            identity_key = urllib.parse.unquote(self.path[len(prefix):-len(suffix)])
+            current = self._auth_session()
+            if not current:
+                self._json(401, {"error": "authentication required"})
+                return
+            if not auth.origin_ok(self.headers) or not auth.csrf_ok(self.headers, current[1]):
+                self._json(403, {"error":"forbidden"})
+                return
+            try:
+                payload = self._request_json()
+                description = payload.get("description", "")
+                if not isinstance(description, str) or len(description) > 200:
+                    raise ValueError
+                # The two databases cannot commit atomically. Log the intent
+                # before changing the host, then log the outcome if available.
+                admin.record_audit(current[1]["username"], "description_change_requested", {"identity_key":identity_key})
+                store.set_description(identity_key, description)
+            except (ValueError, json.JSONDecodeError):
+                self._json(400, {"error": "invalid description"})
+                return
+            except sqlite3.Error:
+                self._json(503, {"error":"storage unavailable"})
+                return
+            try:
+                admin.record_audit(current[1]["username"], "description_changed", {"identity_key":identity_key})
+            except sqlite3.Error:
+                logging.getLogger(__name__).warning("Description saved; administrative outcome log unavailable")
+            auth.session(self.headers, touch=True)
+            self._json(200, {"ok": True, "identity_key": identity_key, "description": description.strip() or None})
+
+        def do_POST(self):  # noqa: N802
+            if self.path == "/api/auth/login":
+                if not auth or not admin or not isinstance(self.connection, ssl.SSLSocket) or not auth.host_ok(self.headers) or not auth.origin_ok(self.headers) or self.headers.get("X-Requested-With") != "SOC-Settings":
+                    self._json(403, {"error": "forbidden origin"}); return
+                try:
+                    payload = self._request_json()
+                    username, password = payload.get("username"), payload.get("password")
+                    if not isinstance(username, str) or not isinstance(password, str) or len(username) > 64 or len(password.encode()) > 1024: raise ValueError
+                    result, error = auth.login(username, password, self.client_address[0])
+                    if error == "rate": self._json(429, {"error": "too many attempts"}); return
+                    if error == "unavailable": self._json(503, {"error":"authentication unavailable"}); return
+                    if error: self._json(401, {"error": "invalid credentials"}); return
+                    token, csrf = result
+                    auth.revoke(self.headers)
+                    self._json(200, {"authenticated":True,"csrf_token":csrf}, {"Set-Cookie":f"{auth.COOKIE_NAME}={token}; Path=/; HttpOnly; Secure; SameSite=Strict"})
+                    return
+                except (ValueError, json.JSONDecodeError): self._json(400, {"error": "invalid login"}); return
+            if self.path == "/api/auth/logout":
+                current = self._auth_session()
+                if not current: self._json(401, {"error":"authentication required"}); return
+                if not auth.origin_ok(self.headers) or not auth.csrf_ok(self.headers, current[1]): self._json(403, {"error": "forbidden"}); return
+                auth.logout(self.headers)
+                self._json(200, {"authenticated":False}, {"Set-Cookie":f"{auth.COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict"})
+                return
+            self.send_error(404)
+
+        def log_message(self, fmt, *args):
+            """Evita ruido de access log; systemd conserva errores no controlados."""
+            return
+
+    return Handler
+
+
+def create_tls_context(tls_cert, tls_key):
+    """Carga TLS antes de abrir puertos o bases; nunca degrada a HTTP."""
+    if not tls_cert or not tls_key:
+        raise ValueError("certificado y clave TLS son obligatorios")
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.options |= ssl.OP_NO_COMPRESSION
+    # Do not inherit a system-wide legacy cipher list. TLS 1.2 uses forward
+    # secrecy + AEAD with RSA/ECDSA certificates; TLS 1.3 keeps its own suites.
+    context.set_ciphers(
+        "ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:"
+        "ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:"
+        "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256"
+    )
+    context.set_alpn_protocols(["http/1.1"])
+    # No terminal password prompt may hang systemd. Encrypted keys without
+    # a separately configured password source fail closed instead.
+    context.load_cert_chain(certfile=tls_cert, keyfile=tls_key, password=lambda: "")
+    return context
+
+
+class TLSHTTPServer(ThreadingHTTPServer):
+    """HTTPS local con handshake limitado dentro del worker de cada conexión.
+
+    Hacer el handshake en accept() bloquearía el servidor completo si un
+    cliente abre TCP sin enviar TLS. Los lectores HTTP también tienen timeout.
+    """
+    handshake_timeout = 5
+
+    def __init__(self, address, handler, context):
+        self.tls_context = context
+        super().__init__(address, handler)
+
+    def get_request(self):
+        raw, address = super().get_request()
+        try:
+            raw.settimeout(self.handshake_timeout)
+            return self.tls_context.wrap_socket(raw, server_side=True, do_handshake_on_connect=False), address
+        except BaseException:
+            raw.close()
+            raise
+
+    def process_request_thread(self, request, address):
+        try:
+            request.do_handshake()
+        except OSError:
+            self.shutdown_request(request)
+            return
+        super().process_request_thread(request, address)
+
+
+def serve(store, monitor, host, port, static_dir, config=None, admin=None, auth=None, tls_cert=None, tls_key=None, tls_context=None):
+    """Arranca solo HTTPS y polling, y los detiene ordenadamente al salir."""
+    context = tls_context if tls_context is not None else create_tls_context(tls_cert, tls_key)
+    if context.protocol != ssl.PROTOCOL_TLS_SERVER or context.minimum_version < ssl.TLSVersion.TLSv1_2:
+        raise ValueError("se requiere contexto TLS de servidor con mínimo TLS 1.2")
+    server = TLSHTTPServer((host, port), make_handler(store, Path(static_dir), config=config, admin=admin, auth=auth, monitor=monitor), context)
+    thread = __import__("threading").Thread(target=monitor.run_forever, daemon=True, name="icmp-poller")
+    thread.start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        monitor.stop()
+        server.server_close()
+        store.close()
+        if admin:
+            admin.close()
+

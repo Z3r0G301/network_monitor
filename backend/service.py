@@ -1,0 +1,201 @@
+"""Ciclo de polling ICMP/ARP/TCP y descubrimiento adaptativo."""
+
+from collections import deque
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+
+from .probes import arping_host, lookup_mac, ping_host, tcp_connect_host
+from .scheduler import PrioritizedProbeScheduler
+from .store import utc_iso
+
+
+class MonitorService:
+    """Coordina las sondas sin conocer detalles de HTTP ni SQLite."""
+
+    def __init__(self, store, config):
+        self.store = store
+        self.config = config
+        self._stop = threading.Event()
+        self._status_lock = threading.RLock()
+        self._cycle_id = 0
+        self._cycle_started_at = None
+        self._heartbeat_at = None
+        self._last_probe_activity_at = None
+        self._last_error = None
+        self._probe_sequence = 0
+        self._probe_events = deque(maxlen=512)
+        self._probe_records = {}
+        self._probe_condition = threading.Condition(self._status_lock)
+        self.scheduler = PrioritizedProbeScheduler(config)
+
+    def run_once(self):
+        """Ejecuta un ciclo y registra un heartbeat al completarlo."""
+        with self._status_lock:
+            self._cycle_id += 1
+            self._cycle_started_at = time.time()
+            self._last_error = None
+        succeeded = False
+        try:
+            result = self._run_once()
+            succeeded = True
+            return result
+        except Exception as error:
+            with self._status_lock:
+                self._last_error = type(error).__name__
+            raise
+        finally:
+            with self._status_lock:
+                if succeeded:
+                    self._heartbeat_at = time.time()
+                self._cycle_started_at = None
+
+    def status_snapshot(self):
+        """Devuelve salud del ciclo y una ventana corta de sondas recientes."""
+        now = time.time()
+        stale_after = max(15, int(self.config.interval * 3))
+        with self._status_lock:
+            heartbeat = self._heartbeat_at
+            started = self._cycle_started_at
+            if started is not None:
+                activity = self._last_probe_activity_at or started
+                scan_status = "STALE" if now - activity > stale_after else "SCANNING"
+            elif heartbeat is None:
+                scan_status = "STARTING"
+            else:
+                scan_status = "STALE" if now - heartbeat > stale_after else "HEALTHY"
+            for probe_id, record in list(self._probe_records.items()):
+                if now - record["started_at"] > 2.5:
+                    self._probe_records.pop(probe_id, None)
+            recent = [dict(record) for record in self._probe_records.values()]
+            return {
+                "cycle_id": self._cycle_id,
+                "scanning": self._cycle_started_at is not None,
+                "scan_status": scan_status,
+                "scan_started_at": started,
+                "scan_started_at_iso": utc_iso(started),
+                "last_probe_activity_at": self._last_probe_activity_at,
+                "last_probe_activity_at_iso": utc_iso(self._last_probe_activity_at),
+                "heartbeat_at": heartbeat,
+                "heartbeat_at_iso": utc_iso(heartbeat),
+                "stale_after_seconds": stale_after,
+                "last_error": self._last_error,
+                "recent_probes": recent,
+            }
+
+    def _probe(self, method, ip, target, runner, reason="steady"):
+        """Ejecuta una sonda y publica su ciclo de vida efímero."""
+        started = time.time()
+        with self._probe_condition:
+            self._last_probe_activity_at = started
+            self._probe_sequence += 1
+            event_id = self._probe_sequence
+            probe_id = f"local-{self._cycle_id}-{event_id}"
+            record = {"probe_id": probe_id, "ip": ip, "host_id": ip, "method": method, "port": str(target) if method == "tcp" else None, "target": str(target), "reason": reason, "attempt": 1, "started_at": started, "finished_at": None, "success": None, "latency_ms": None}
+            self._probe_records[probe_id] = record
+            self._probe_events.append({"event_id": event_id, "sequence": event_id, "type": "probe_started", "agent_id": "local", "cycle_id": self._cycle_id, **record})
+            self._probe_condition.notify_all()
+        try:
+            result = runner()
+            success = bool(result[0])
+            latency = result[1] if len(result) > 1 else None
+            return result
+        except Exception:
+            success, latency = False, None
+            raise
+        finally:
+            finished = time.time()
+            with self._probe_condition:
+                self._last_probe_activity_at = finished
+                record.update({"finished_at": finished, "success": success, "latency_ms": latency})
+                self._probe_sequence += 1
+                self._probe_events.append({"event_id": self._probe_sequence, "sequence": self._probe_sequence, "type": "probe_finished", "agent_id": "local", "cycle_id": self._cycle_id, **record})
+                self._probe_condition.notify_all()
+
+    def probe_events_since(self, cursor=0, timeout=1.0):
+        """Espera eventos de sondas posteriores al cursor para el canal SSE."""
+        deadline = time.monotonic() + timeout
+        with self._probe_condition:
+            while True:
+                events = [event for event in self._probe_events if event["event_id"] > cursor]
+                if events:
+                    return events
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return []
+                self._probe_condition.wait(remaining)
+
+    def _ping(self, ip, reason="steady"):
+        return self._probe("icmp", ip, ip, lambda: ping_host(ip, self.config.timeout), reason)
+
+    def _arp(self, ip, reason="steady"):
+        return self._probe("arp", ip, ip, lambda: arping_host(ip, self.config.interface, self.config.timeout), reason)
+
+    def _tcp(self, ip, port, reason="steady"):
+        return self._probe("tcp", ip, port, lambda: tcp_connect_host(ip, port, self.config.timeout), reason)
+
+    def _execute_job(self, job):
+        """Ejecuta y persiste un job sin mezclar planificación con transporte."""
+        try:
+            if job.method == "icmp":
+                up, latency = self._ping(job.ip, job.reason)
+                self.store.record_probe(job.ip, up, latency, mac=lookup_mac(job.ip) if up else None,
+                                        segment=str(self.config.network), method="icmp")
+            elif job.method == "arp":
+                up, latency, mac = self._arp(job.ip, job.reason)
+                self.store.record_probe(job.ip, up, latency, mac=mac,
+                                        segment=str(self.config.network), method="arp")
+            elif job.method == "tcp":
+                up, latency = self._tcp(job.ip, job.target, job.reason)
+                self.store.record_probe(job.ip, up, latency, segment=str(self.config.network),
+                                        method="tcp", target=job.target)
+            else:
+                raise ValueError(f"Unsupported probe method: {job.method}")
+        except Exception:
+            # Un fallo local de una sonda equivale a no obtener respuesta de
+            # ese método; no aborta los demás jobs concurrentes.
+            if job.method == "arp":
+                self.store.record_probe(job.ip, False, None, segment=str(self.config.network), method="arp")
+            elif job.method == "tcp":
+                self.store.record_probe(job.ip, False, None, segment=str(self.config.network), method="tcp", target=job.target)
+            else:
+                self.store.record_probe(job.ip, False, None, segment=str(self.config.network), method="icmp")
+        return job
+
+    def _run_once(self):
+        """Ejecuta únicamente jobs vencidos con un presupuesto global."""
+        jobs = self.scheduler.plan(
+            time.time(),
+            retries=self.store.retry_targets(detailed=True),
+            known_checks=self.store.known_checks(),
+        )
+        if not jobs:
+            return []
+        with ThreadPoolExecutor(max_workers=min(self.config.workers, len(jobs))) as pool:
+            futures = [pool.submit(self._execute_job, job) for job in jobs]
+            for future in as_completed(futures):
+                future.result()
+        return jobs
+
+    def _wait_delay(self, cycle_started_at, jobs):
+        """Calcula la espera sin añadir latencia extra a discovery activo."""
+        delay = self.scheduler.next_wake_delay(
+            time.time(), self.store.retry_targets(detailed=True), self.store.known_checks(),
+        )
+        if any(job.reason == "discovery" for job in jobs):
+            elapsed = time.monotonic() - cycle_started_at
+            delay = min(delay, max(0.0, self.config.discovery_tick_interval - elapsed))
+        return delay
+
+    def run_forever(self):
+        """Mantiene el polling activo respetando el intervalo configurado."""
+        while not self._stop.is_set():
+            cycle_started_at = time.monotonic()
+            jobs = self.run_once()
+            delay = self._wait_delay(cycle_started_at, jobs)
+            self._stop.wait(delay)
+
+    def stop(self):
+        """Solicita el cierre ordenado del ciclo."""
+        self._stop.set()
+

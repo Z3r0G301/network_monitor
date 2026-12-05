@@ -1,0 +1,22 @@
+__pycache__/
+*.py[cod]
+# Runtime state and local administrative data. Never publish these.
+data/*.sqlite3
+data/*.sqlite3-journal
+data/*.sqlite3-wal
+data/*.sqlite3-shm
+
+# Authorized-discovery records and local planning notes may identify assets.
+/resultados/
+/inventario.md
+/bitacora.md
+/progress.md
+/docs/superpowers/
+
+# Deployment- and developer-local configuration.
+*.env
+.env
+.env.*
+/tls/
+/.worktrees/
+*.log

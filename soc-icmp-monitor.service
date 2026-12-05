@@ -1,0 +1,26 @@
+[Unit]
+Description=Network Monitor
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=network-monitor
+Group=network-monitor
+UMask=0077
+WorkingDirectory=/opt/network-monitor
+# Replace the example subnet, interface and certificate paths before enabling.
+ExecStart=/usr/bin/python3 -m backend.app --bind 127.0.0.1 --port 8088 --network 192.0.2.0/24 --interface eth0 --interval 5 --timeout 1 --workers 48 --icmp-discovery-interval 1 --arp-discovery-interval 1 --tcp-interval 15 --discovery-workers 16 --tcp-discovery-workers 1 --discovery-tick-interval 1 --retention 900 --tls-cert /etc/network-monitor/tls/server.crt --tls-key /etc/network-monitor/tls/server.key
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+CapabilityBoundingSet=CAP_NET_RAW
+AmbientCapabilities=CAP_NET_RAW
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/var/lib/network-monitor
+ReadOnlyPaths=/etc/network-monitor/tls
+
+[Install]
+WantedBy=multi-user.target

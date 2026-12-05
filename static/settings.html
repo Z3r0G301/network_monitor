@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Configuración · SOC Host Monitor</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<main class="settings-page">
+  <header class="topbar">
+    <div class="brand"><div class="eyebrow">SOC · DISCOVERY CONSOLE</div><h1>Configuración</h1><div class="subtitle">Preferencias visuales y configuración efectiva</div></div>
+    <nav class="topnav" aria-label="Navegación principal"><a href="/">Monitor</a><a href="/topology">Topología</a><a class="active" href="/settings">Configuración</a></nav>
+  </header>
+  <section class="settings-panel" aria-labelledby="settings-title">
+    <div class="settings-heading"><div><div class="eyebrow">PREFERENCIAS LOCALES</div><h2 id="settings-title">Visualización</h2></div><span class="muted">Se guarda en este navegador</span></div>
+    <div class="settings-grid settings-grid-local">
+      <label class="setting-field">Zona horaria<select id="time-zone"><option value="UTC">UTC</option><option value="auto">Automática — navegador</option><option value="America/Santiago">America/Santiago</option></select></label>
+      <div class="setting-value"><span>Hora actual</span><b id="current-time">—</b></div>
+    </div>
+  </section>
+  <section class="settings-panel auth-panel" aria-labelledby="auth-title">
+    <div class="settings-heading"><div><div class="eyebrow">ADMINISTRACIÓN</div><h2 id="auth-title">Sesión administrativa</h2></div><span id="auth-state" class="muted">Comprobando…</span></div>
+    <form id="login-form" class="login-form" hidden><input id="login-user" autocomplete="username" placeholder="Usuario" aria-label="Usuario administrativo" maxlength="64" required><input id="login-password" type="password" autocomplete="current-password" placeholder="Contraseña" aria-label="Contraseña administrativa" maxlength="1024" required><button id="login-submit" type="submit">Iniciar sesión</button></form>
+    <button id="logout-button" type="button" hidden>Cerrar sesión</button><p id="auth-status" class="muted" role="status" aria-live="polite"></p>
+  </section>
+  <section class="settings-panel" aria-labelledby="effective-title">
+    <div class="settings-heading"><div><div class="eyebrow">CONFIGURACIÓN EFECTIVA</div><h2 id="effective-title">Monitor</h2></div><span class="muted">Solo lectura · se define al arrancar</span></div>
+    <div class="settings-grid">
+      <div class="setting-value"><span>Red monitoreada</span><b id="setting-network">—</b></div>
+      <div class="setting-value"><span>Interfaz</span><b id="setting-interface">—</b></div>
+      <div class="setting-value"><span>Sondeo / timeout</span><b id="setting-polling">—</b></div>
+      <div class="setting-value"><span>Concurrencia</span><b id="setting-workers">—</b></div>
+      <div class="setting-value"><span>Métodos</span><b id="setting-methods">—</b></div>
+      <div class="setting-value"><span>Retención</span><b id="setting-retention">—</b></div>
+      <div class="setting-value"><span>Almacenamiento</span><b id="setting-storage">UTC · epochs</b></div>
+    </div>
+  </section>
+  <section class="settings-panel" aria-labelledby="admin-title">
+    <div class="settings-heading"><div><div class="eyebrow">ESTADO ADMINISTRATIVO</div><h2 id="admin-title">Revisiones y auditoría</h2></div><span class="muted">Diagnóstico · solo lectura</span></div>
+    <div class="settings-grid settings-grid-admin">
+      <div class="setting-value"><span>Esquema administrativo</span><b id="setting-schema">—</b></div>
+      <div class="setting-value"><span>Revisión deseada</span><b id="setting-desired-revision">—</b></div>
+      <div class="setting-value"><span>Revisión aplicada registrada</span><b id="setting-applied-revision">—</b></div>
+      <div class="setting-value"><span>Estado</span><b id="setting-admin-status">—</b></div>
+      <div class="setting-value"><span>Coincide con runtime</span><b id="setting-runtime-match">—</b></div>
+      <div class="setting-value"><span>Último evento</span><b id="setting-last-event">—</b></div>
+    </div>
+  </section>
+  <p id="settings-status" class="muted" role="status" aria-live="polite">Cargando configuración…</p>
+</main>
+<script src="/settings.js" defer></script>
+</body>
+</html>
