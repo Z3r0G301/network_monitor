@@ -52,6 +52,27 @@ class TLSBehaviorTests(unittest.TestCase):
             result = subprocess.run(["git", "check-ignore", name], cwd=root, capture_output=True)
             self.assertEqual(result.returncode, 0, name)
 
+    def test_service_template_uses_only_a_disabled_documentation_scope(self):
+        root = Path(__file__).parents[1]
+        unit = (root / "soc-icmp-monitor.service").read_text()
+        self.assertIn("--network 192.0.2.0/24", unit)
+        self.assertIn("--interface documentation-only", unit)
+        self.assertNotIn("192.168.", unit)
+        self.assertNotIn("--tcp-interval", unit)
+        self.assertNotIn("--icmp-discovery-interval", unit)
+        self.assertIn("--bootstrap-disabled", unit)
+
+    def test_bootstrap_scope_requires_explicit_enablement(self):
+        from types import SimpleNamespace
+        from backend.scopes import bootstrap_scope_from_cli
+
+        scope = bootstrap_scope_from_cli(SimpleNamespace(
+            network="192.0.2.0/24", interface="documentation-only", workers=16,
+            bootstrap_disabled=True,
+        ))
+
+        self.assertFalse(scope.enabled)
+
     def test_invalid_tls_never_binds_or_starts_monitor(self):
         with patch.object(http, "TLSHTTPServer") as server:
             monitor = Mock()
