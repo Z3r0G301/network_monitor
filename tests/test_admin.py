@@ -60,7 +60,7 @@ class AdminReadOnlyTests(unittest.TestCase):
                 db.commit()
                 db.close()
 
-                migrated = AdminStore(path)
+                migrated = AdminStore(path, self.config)
                 try:
                     self.assertEqual(migrated.snapshot()["schema_version"], 3)
                     revision = migrated.db.execute("SELECT revision,status,config_json,created_at,applied_at,error FROM config_revisions").fetchone()
@@ -73,7 +73,7 @@ class AdminReadOnlyTests(unittest.TestCase):
                 finally:
                     migrated.close()
 
-                reopened = AdminStore(path)
+                reopened = AdminStore(path, self.config)
                 try:
                     self.assertEqual(reopened.get_agent("local")["display_name"], "Este servidor")
                     self.assertEqual(list(reopened.db.iterdump()), before)

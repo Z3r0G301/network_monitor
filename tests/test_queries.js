@@ -110,8 +110,9 @@ function dashboard() {
   document = {activeElement:null, querySelector(selector){ if (!elements.has(selector)) elements.set(selector, element()); return elements.get(selector); },
     createElement:element, addEventListener(){}};
   const source = fs.readFileSync(path.join(__dirname,'../static/app.js'),'utf8');
-  const context = vm.createContext({document, window:{SocQuery:q}, localStorage:{getItem:()=>null},
+  const context = vm.createContext({document, window:{SocQuery:q,location:{pathname:'/agents/local/hosts',search:''},history:{replaceState(){}}}, localStorage:{getItem:()=>null,removeItem(){}}, URL, URLSearchParams,
     requestAnimationFrame:fn=>callbacks.push(fn), setTimeout:()=>{}, console});
+  vm.runInContext(fs.readFileSync(path.join(__dirname,'../static/agent-context.js'),'utf8'),context);
   // Run the actual helpers and registered input/menu handlers, excluding network,
   // card rendering and timers. render still uses the real suggestion renderer.
   vm.runInContext(source.slice(0, source.indexOf('/** Renderiza una entrada')) +

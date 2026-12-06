@@ -1,7 +1,7 @@
 # Diseño: dominio y navegación centrados en agentes
 
 Fecha: 2026-12-06  
-Estado: propuesta para aprobación de la persona operadora
+Estado: aprobado; primera fase local implementada
 
 ## Intención
 
@@ -49,9 +49,9 @@ mediante enrolamiento real.
    porque multiplica riesgos y decisiones antes de validar el dominio local.
 
 La persona operadora aprobó la jerarquía de navegación Agentes → agente →
-Resumen, Hosts/IPAM, Scopes, Topología, Eventos y Configuración. Se recomienda
-convertirla en un modelo de dominio real, con entrega incremental: agente local
-primero; distribución remota después.
+Resumen, Hosts/IPAM, Scopes, Topología, Eventos y Configuración. Esta primera
+fase implementa el agente local, catálogo persistente, contratos con ownership
+validado y navegación. La distribución remota sigue para una fase posterior.
 
 ## Modelo conceptual
 
@@ -195,7 +195,7 @@ API filtran y validan `agent_id` y `scope_id` independientemente.
 - No se presenta ni administra un agente remoto hasta que haya enrolamiento,
   autenticación, heartbeat y configuración aplicada reales.
 
-## Decisión de producto propuesta
+## Decisión de producto aprobada
 
 Mantener **Monitor** como resumen global de actividad y salud. Ubicar el IPAM y
 las vistas operativas detalladas dentro de cada agente. Esta elección conserva

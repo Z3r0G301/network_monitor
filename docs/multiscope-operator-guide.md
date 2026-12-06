@@ -7,8 +7,8 @@ esa opción; una revisión aplicada existente conserva su configuración.
 
 ## Crear o modificar una red
 
-1. Abre `/agents`. La tarjeta **Este servidor** representa el agente local; su
-   identificador interno es `local`.
+1. Abre `/agents` y entra en **Este servidor**. Su identificador interno es
+   `local`; desde ese contexto abre la sección **Scopes**.
 2. Inicia sesión con la cuenta administrativa local; la API de escritura exige
    sesión HTTPS, origen válido y token CSRF.
 3. Pulsa **Agregar red** y escribe un nombre visible, el rango CIDR y la
@@ -26,8 +26,10 @@ esa opción; una revisión aplicada existente conserva su configuración.
    sondeos. Se puede deshabilitar desde la misma tarjeta.
 8. Si cambias CIDR, modo o interfaz de una red que estaba activa, el sistema la
    guarda deshabilitada. Revisa los cambios y pulsa **Habilitar** por separado.
-9. Monitor y Topología permiten seleccionar el scope y muestran solo los
-   hosts de esa red.
+9. **Hosts / IPAM** y **Topología** permiten seleccionar el scope del agente y
+   muestran solo los hosts de esa red. Monitor queda como resumen global. **Eventos**
+   conserva la procedencia del scope; **Configuración** muestra diagnóstico del
+   agente y enlaza los ajustes globales a `/settings`.
 
 No deduzcas autorización a partir de una ruta, respuesta, vecino ARP o dato
 importado. Habilitar un scope autoriza al agente local a sondear los destinos
@@ -66,8 +68,10 @@ dispositivos. En L3, la identidad usa el scope y la IP observada.
 Deshabilitar un scope lo deja `PAUSED`: los hosts y su historial permanecen,
 pero no se planifican nuevos sondeos. La retención global se configura en
 segundos; el estado de pausa no archiva hosts como efecto secundario de una
-lectura. Monitor y Topología seleccionan un scope por vez y filtran snapshots
-y eventos SSE en el servidor.
+lectura. Monitor es global y muestra agente/scope de origen. Hosts/IPAM y Topología
+seleccionan un scope por vez y filtran snapshots y eventos SSE en el servidor.
+La preferencia de scope se conserva independientemente para cada agente. La ruta
+legada `/topology` redirige a `/agents/local/topology`.
 
 ## Revisiones, copias y recuperación
 
@@ -83,6 +87,10 @@ aplica el documento guardado de la revisión anterior. Para recuperación de
 datos, detén el proceso, restaura el conjunto de copias que corresponda y
 verifica que revisión administrativa y estado operativo coincidan antes de
 habilitar sondeos.
+
+El catálogo administrativo migra su esquema de versiones 1/2 a 3 e inserta
+`local` idempotentemente; no reescribe la configuración runtime ni cambia scopes.
+La migración se cubre con pruebas para preservar revisiones y usuarios.
 
 No se debe reiniciar, instalar, habilitar ni modificar el servicio del sistema
 como parte de la edición de una revisión runtime. El despliegue se realiza por

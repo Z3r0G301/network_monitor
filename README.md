@@ -10,8 +10,7 @@ de topología lógica en tiempo real.
   observados.
 - Priorización de reintentos, estados `UP`, `RETRYING` y `DOWN`, y retención de
   eventos.
-- Interfaz web con inventario, búsqueda avanzada, configuración por agentes
-  desde formularios y una vista de topología mediante SSE.
+- Interfaz web con Monitor global, inventario/IPAM dentro del agente, búsqueda avanzada, formularios de scopes y topología en vivo mediante SSE.
 - Administración local con autenticación, sesiones seguras y protección CSRF.
 - Servicio systemd de ejemplo y pruebas de Python y Node.js.
 
@@ -45,7 +44,7 @@ interfaz y materiales TLS antes de instalarlo. La plantilla usa
 su scope IPv4 es solo de documentación y queda deshabilitado mediante
 `--bootstrap-disabled`. Una instalación
 nueva no sondea una red hasta que una persona configure y habilite el scope en
-Configuración. La actualización de un despliegue existente conserva su scope
+Agentes → Este servidor → Scopes. La actualización de un despliegue existente conserva su scope
 autorizado y su estado.
 
 ## Scopes L2 y L3
@@ -56,21 +55,36 @@ interfaz local y puede usar ICMP, ARP y TCP; solo la evidencia ARP L2 puede
 asociar una MAC. L3 usa ICMP y/o TCP a través de rutas existentes y no atribuye
 MAC. Los segmentos habilitados en un mismo colector no pueden solaparse.
 
-En `/agents`, el agente **Este servidor** muestra las redes asignadas y permite
-crearlas o editarlas con formularios. El UUID interno y el slug se generan
-automáticamente; no hay que elegirlos ni editar JSON. Una red nueva queda
-deshabilitada y solo empieza a sondearse después de pulsar **Habilitar** y
-confirmar su alcance. Guardar una red deshabilitada sí registra una revisión
-runtime, pero no lanza sondas. Cambiar el CIDR, modo o interfaz de una red activa la
-guarda deshabilitada para exigir esa confirmación por separado. Los cambios
-requieren sesión administrativa HTTPS y protección CSRF. Una revisión inválida
-o que no se aplique deja vigente la configuración runtime anterior. Los scopes
-deshabilitados conservan sus hosts como `PAUSED`.
+El módulo **Agentes** refleja la propiedad real del inventario. El servidor se
+registra como agente local `local`; sus scopes, hosts/IPAM, topología y eventos
+se consultan dentro de `/agents/local`. La vista **Monitor** en `/` es global:
+muestra la salud de agentes y las últimas actualizaciones con agente y scope de
+origen, sin mezclar el inventario IPAM.
 
-La página `/settings` mantiene las preferencias y el diagnóstico efectivo en
-solo lectura; desde ahí se accede a **Agentes** para administrar redes. El
-servidor local es el agente predeterminado. Agentes remotos aparecerán ahí
-cuando esté implementado su proceso de vinculación.
+En `/agents/local/scopes`, las redes se crean y editan con formularios. El UUID
+interno y el slug se generan automáticamente; no hay que elegirlos ni editar
+JSON. Una red nueva queda deshabilitada y solo empieza a sondearse después de
+pulsar **Habilitar** y confirmar su alcance. Guardar una red deshabilitada sí
+registra una revisión runtime, pero no lanza sondas. Cambiar el CIDR, modo o
+interfaz de una red activa la guarda deshabilitada para exigir esa confirmación
+por separado. Los cambios requieren sesión administrativa HTTPS y protección
+CSRF. Una revisión inválida o que no se aplique deja vigente la configuración
+runtime anterior. Los scopes deshabilitados conservan sus hosts como `PAUSED`.
+
+La selección de scope pertenece al agente y se conserva de forma independiente
+por agente. **Hosts / IPAM** y **Topología** muestran un scope cada vez. **Eventos**
+agrupa actividad del agente e indica su scope. **Configuración** del agente
+muestra identidad, salud, revisión y métodos; TLS, autenticación, retención y
+preferencias globales siguen en `/settings`. La entidad remota, su enrolamiento
+y su transporte seguro todavía no están implementados; la interfaz no crea
+agentes remotos ficticios.
+
+Las APIs principales son `GET /api/agents`, `GET /api/agents/{agent_id}`,
+`GET /api/agents/{agent_id}/state?scope_id=…`,
+`GET /api/agents/{agent_id}/events?scope_id=…` y `GET /api/overview`. El stream
+`/api/probes/stream?agent_id=…&scope_id=…` valida que el scope pertenezca al
+agente antes de transmitir. Se mantienen `/api/state` y `/topology` para
+compatibilidad; `/topology` redirige a la topología del agente local.
 
 Cada perfil acota el tamaño del segmento, puertos TCP, tasa de descubrimiento,
 concurrencia, timeout e intervalos. Un presupuesto más bajo tarda más en cubrir
@@ -84,8 +98,8 @@ previamente guardado; para recuperar datos, detén la instancia y restaura la
 copia consistente de la base operativa y la administrativa. No mezcles una
 copia de una base con la otra si corresponden a revisiones distintas.
 
-El panel Monitor y Topología muestran un scope a la vez. Sus snapshots y el
-flujo SSE se filtran por el ID del scope seleccionado. Las identidades de host,
+Hosts/IPAM y Topología muestran un scope a la vez. Sus snapshots y el flujo SSE
+se filtran por agente y scope en el servidor. Las identidades de host,
 descripciones, comprobaciones y eventos permanecen separadas entre scopes aun
 si se repite una IP o MAC.
 

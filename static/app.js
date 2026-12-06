@@ -471,6 +471,7 @@ async function refresh() {
     state.payload = payload;
     state.selectedScopeId = payload.selected_scope_id || state.selectedScopeId;
     if (state.selectedScopeId) saveAgentScopePreference(localStorage, state.agentId, state.selectedScopeId);
+    syncAgentScopeContext(state.agentId, 'hosts', state.selectedScopeId);
     const selector = document.querySelector('#scope-select');
     if (selector && Array.isArray(payload.scopes)) {
       selector.replaceChildren(...payload.scopes.map(scope => {
@@ -573,12 +574,7 @@ document.querySelector('#search-form').addEventListener('submit', event => event
 document.querySelector('#scope-select')?.addEventListener('change', event => {
   state.selectedScopeId = event.currentTarget.value || null;
   saveAgentScopePreference(localStorage, state.agentId, state.selectedScopeId);
-  const url = new URL(window.location.href);
-  if (state.selectedScopeId) url.searchParams.set('scope_id', state.selectedScopeId);
-  else url.searchParams.delete('scope_id');
-  window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
-  const nav = document.querySelector('#agent-context-nav');
-  if (nav && typeof buildAgentNavigation === 'function') nav.innerHTML = buildAgentNavigation(state.agentId, 'hosts', state.selectedScopeId);
+  syncAgentScopeContext(state.agentId, 'hosts', state.selectedScopeId);
   refresh();
 });
 document.querySelector('#clear-search').addEventListener('click', () => { const input = document.querySelector('#search-input'); resetQueryCompletion(); input.value = ''; state.query = ''; input.focus({preventScroll:true}); render(); });
