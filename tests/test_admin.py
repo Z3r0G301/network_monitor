@@ -42,6 +42,44 @@ class AdminReadOnlyTests(unittest.TestCase):
         self.assertTrue(snapshot["runtime_matches_applied"])
         self.assertFalse(self.admin.public_snapshot(MonitorConfig(interval=11))["runtime_matches_applied"])
 
+    def test_schema_one_and_two_migrate_to_three_without_changing_revisions_or_users(self):
+        for version in (1, 2):
+            with self.subTest(version=version):
+                path = Path(self.tmp.name) / f"legacy-{version}.sqlite3"
+                db = sqlite3.connect(path)
+                db.executescript("""
+                    CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                    CREATE TABLE config_revisions (revision INTEGER PRIMARY KEY, status TEXT NOT NULL, config_json TEXT NOT NULL, created_at REAL NOT NULL, applied_at REAL, error TEXT);
+                    CREATE TABLE audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp REAL NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, revision INTEGER, details_json TEXT NOT NULL);
+                    CREATE TABLE admin_users (user_id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL UNIQUE, password_hash BLOB NOT NULL, salt BLOB NOT NULL, algorithm TEXT NOT NULL, parameters_json TEXT NOT NULL, credential_generation INTEGER NOT NULL DEFAULT 1, created_at REAL NOT NULL, updated_at REAL NOT NULL, disabled INTEGER NOT NULL DEFAULT 0);
+                """)
+                db.execute("INSERT INTO schema_meta VALUES ('schema_version', ?)", (str(version),))
+                db.execute("INSERT INTO config_revisions VALUES (7,'applied','{\"sentinel\":true}',10,11,NULL)")
+                db.execute("INSERT INTO audit_log VALUES (4,12,'operator','configuration_applied',7,'{}')")
+                db.execute("INSERT INTO admin_users VALUES (3,'operator',X'01',X'02','scrypt','{}',1,13,14,0)")
+                db.commit()
+                db.close()
+
+                migrated = AdminStore(path)
+                try:
+                    self.assertEqual(migrated.snapshot()["schema_version"], 3)
+                    revision = migrated.db.execute("SELECT revision,status,config_json,created_at,applied_at,error FROM config_revisions").fetchone()
+                    self.assertEqual(tuple(revision), (7, "applied", '{"sentinel":true}', 10.0, 11.0, None))
+                    user = migrated.db.execute("SELECT user_id,username,password_hash,salt,created_at,updated_at,disabled FROM admin_users").fetchone()
+                    self.assertEqual(tuple(user), (3, "operator", b"\x01", b"\x02", 13.0, 14.0, 0))
+                    self.assertEqual(migrated.list_agents(), [{"agent_id": "local", "display_name": "Este servidor", "kind": "local", "created_at": migrated.get_agent("local")["created_at"], "enabled": True}])
+                    self.assertIsNone(migrated.get_agent("remote-unknown"))
+                    before = list(migrated.db.iterdump())
+                finally:
+                    migrated.close()
+
+                reopened = AdminStore(path)
+                try:
+                    self.assertEqual(reopened.get_agent("local")["display_name"], "Este servidor")
+                    self.assertEqual(list(reopened.db.iterdump()), before)
+                finally:
+                    reopened.close()
+
     def test_summary_is_allowlisted_and_last_event_is_latest_insert(self):
         self.admin.db.execute("INSERT INTO audit_log(timestamp,actor,action,revision,details_json) VALUES (1,'SENSITIVE_ACTOR','configuration_requested',2,'SENSITIVE_DETAILS')")
         self.admin.db.commit()

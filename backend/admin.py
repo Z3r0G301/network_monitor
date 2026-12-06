@@ -48,7 +48,7 @@ class AdminStore:
             # than partially modifying a database belonging to newer code.
             if self.db.execute("SELECT 1 FROM sqlite_master WHERE name='schema_meta' AND type='table'").fetchone():
                 row = self.db.execute("SELECT value FROM schema_meta WHERE key='schema_version'").fetchone()
-                if row and int(row[0]) not in (1, 2):
+                if row and int(row[0]) not in (1, 2, 3):
                     raise ValueError("versión administrativa no soportada")
             self.db.executescript("""
             CREATE TABLE IF NOT EXISTS schema_meta (
@@ -82,12 +82,24 @@ class AdminStore:
                 updated_at REAL NOT NULL,
                 disabled INTEGER NOT NULL DEFAULT 0
             );
-            INSERT OR IGNORE INTO schema_meta(key, value) VALUES ('schema_version', '2');
+            CREATE TABLE IF NOT EXISTS agents (
+                agent_id TEXT PRIMARY KEY,
+                display_name TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                created_at REAL NOT NULL,
+                enabled INTEGER NOT NULL
+            );
+            INSERT OR IGNORE INTO schema_meta(key, value) VALUES ('schema_version', '3');
             """)
             version = int(self.db.execute("SELECT value FROM schema_meta WHERE key='schema_version'").fetchone()[0])
-            if version not in (1, 2):
+            if version not in (1, 2, 3):
                 raise ValueError("versión administrativa no soportada")
-            self.db.execute("UPDATE schema_meta SET value='2' WHERE key='schema_version' AND value='1'")
+            if version in (1, 2):
+                self.db.execute("UPDATE schema_meta SET value='3' WHERE key='schema_version'")
+            self.db.execute(
+                "INSERT OR IGNORE INTO agents(agent_id,display_name,kind,created_at,enabled) VALUES ('local','Este servidor','local',?,1)",
+                (time.time(),),
+            )
             if initial_config is not None and self.db.execute("SELECT 1 FROM config_revisions LIMIT 1").fetchone() is None:
                 now = time.time()
                 config = json.dumps(initial_config, sort_keys=True, separators=(",", ":"))
@@ -108,6 +120,35 @@ class AdminStore:
                 "desired": json.loads(desired["config_json"]),
                 "applied_at": applied["applied_at"] if applied else None,
             }
+
+    def list_agents(self):
+        """Lista agentes con campos públicos y orden estable por identidad."""
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT agent_id,display_name,kind,created_at,enabled FROM agents ORDER BY agent_id"
+            ).fetchall()
+        return [self._public_agent(row) for row in rows]
+
+    def get_agent(self, agent_id):
+        """Obtiene un agente por ID sin exponer campos internos de la base."""
+        if not isinstance(agent_id, str) or not agent_id:
+            return None
+        with self.lock:
+            row = self.db.execute(
+                "SELECT agent_id,display_name,kind,created_at,enabled FROM agents WHERE agent_id=?",
+                (agent_id,),
+            ).fetchone()
+        return self._public_agent(row) if row else None
+
+    @staticmethod
+    def _public_agent(row):
+        return {
+            "agent_id": row["agent_id"],
+            "display_name": row["display_name"],
+            "kind": row["kind"],
+            "created_at": row["created_at"],
+            "enabled": bool(row["enabled"]),
+        }
 
     def request_runtime_config(self, actor, config):
         """Persists a validated desired runtime revision without applying it."""
@@ -197,7 +238,7 @@ class AdminStore:
                     LEFT JOIN desired d ON 1=1 LEFT JOIN applied a ON 1=1
                     LEFT JOIN last_event e ON 1=1
                 """).fetchone()
-            if int(row["schema_version"]) not in (1, 2) or row["desired_revision"] is None:
+            if int(row["schema_version"]) not in (1, 2, 3) or row["desired_revision"] is None:
                 return self.unavailable_snapshot()
             runtime = runtime_config.public_snapshot() if hasattr(runtime_config, "public_snapshot") else runtime_config
             try:

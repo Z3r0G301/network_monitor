@@ -39,10 +39,10 @@
 - Schema v3 table `agents(agent_id TEXT PRIMARY KEY, display_name TEXT NOT NULL, kind TEXT NOT NULL, created_at REAL NOT NULL, enabled INTEGER NOT NULL)`.
 - Migration inserts only `{agent_id: "local", display_name: "Este servidor", kind: "local", enabled: true}` if absent.
 
-- [ ] Test migration of schema versions 1 and 2, preservation of revisions/users, default local record, and idempotent reopen.
-- [ ] Run the focused admin tests and confirm failure before implementation.
-- [ ] Implement migration and catalog methods without rewriting runtime config JSON.
-- [ ] Run focused admin tests and commit.
+- [x] Test migration of schema versions 1 and 2, preservation of revisions/users, default local record, and idempotent reopen.
+- [x] Run the focused admin tests and confirm failure before implementation.
+- [x] Implement migration and catalog methods without rewriting runtime config JSON.
+- [x] Run focused admin tests and commit.
 
 ### Task 2: Agent-aware APIs, activity aggregation and SSE boundaries
 
