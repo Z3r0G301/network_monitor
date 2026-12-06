@@ -89,11 +89,18 @@ class AuthHTTPTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("text/html", headers["Content-Type"])
         self.assertIn(b"Agentes", page)
-        self.assertIn(b"Este servidor", page)
+        self.assertIn(b"DOMINIO DE AGENTES", page)
         status, headers, script = self.request("GET", "/agents.js")
         self.assertEqual(status, 200)
         self.assertIn("javascript", headers["Content-Type"])
-        self.assertIn(b"collector_id", script)
+        self.assertIn(b"/api/agents", script)
+        status, _, detail = self.request("GET", "/agents/local")
+        self.assertEqual(status, 200)
+        self.assertIn(b"agent-context-nav", detail)
+        self.assertEqual(self.request("GET", "/agents/unknown")[0], 404)
+        status, _, shell = self.request("GET", "/agent-shell.js")
+        self.assertEqual(status, 200)
+        self.assertIn(b"buildAgentNavigation", shell)
 
     def test_agent_api_lists_local_scopes_and_rejects_unknown_agents(self):
         self.store.active_hosts.return_value = []

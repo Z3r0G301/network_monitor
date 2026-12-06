@@ -250,7 +250,20 @@ def make_handler(store, static_dir, config=None, admin=None, auth=None, monitor=
                         pass
                 self._json(200, snapshot)
                 return
-            assets = {"/": ("index.html", "text/html; charset=utf-8"), "/index.html": ("index.html", "text/html; charset=utf-8"), "/agents": ("agents.html", "text/html; charset=utf-8"), "/settings": ("settings.html", "text/html; charset=utf-8"), "/topology": ("topology.html", "text/html; charset=utf-8"), "/agents.js": ("agents.js", "text/javascript; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"), "/settings.js": ("settings.js", "text/javascript; charset=utf-8"), "/topology.js": ("topology.js", "text/javascript; charset=utf-8"), "/topology-page.js": ("topology-page.js", "text/javascript; charset=utf-8"), "/query-engine.js": ("query-engine.js", "text/javascript; charset=utf-8"), "/styles.css": ("styles.css", "text/css; charset=utf-8")}
+            if path.startswith("/agents/"):
+                parts = path.strip("/").split("/")
+                agent_id = urllib.parse.unquote(parts[1]) if len(parts) >= 2 else ""
+                view = parts[2] if len(parts) == 3 else None
+                valid_views = {"hosts", "scopes", "topology", "events", "configuration"}
+                if len(parts) not in (2, 3) or (view is not None and view not in valid_views):
+                    self.send_error(404)
+                    return
+                if not admin or admin.get_agent(agent_id) is None:
+                    self.send_error(404)
+                    return
+                self._asset("agent.html", "text/html; charset=utf-8")
+                return
+            assets = {"/": ("index.html", "text/html; charset=utf-8"), "/index.html": ("index.html", "text/html; charset=utf-8"), "/agents": ("agents.html", "text/html; charset=utf-8"), "/settings": ("settings.html", "text/html; charset=utf-8"), "/topology": ("topology.html", "text/html; charset=utf-8"), "/agents.js": ("agents.js", "text/javascript; charset=utf-8"), "/agent-shell.js": ("agent-shell.js", "text/javascript; charset=utf-8"), "/agent-scopes.js": ("agent-scopes.js", "text/javascript; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"), "/settings.js": ("settings.js", "text/javascript; charset=utf-8"), "/topology.js": ("topology.js", "text/javascript; charset=utf-8"), "/topology-page.js": ("topology-page.js", "text/javascript; charset=utf-8"), "/query-engine.js": ("query-engine.js", "text/javascript; charset=utf-8"), "/styles.css": ("styles.css", "text/css; charset=utf-8")}
             if path in assets:
                 self._asset(*assets[path])
                 return

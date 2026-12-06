@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agente · SOC Host Monitor</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<main class="settings-page agent-detail-page">
+  <header class="topbar">
+    <div class="brand"><div class="eyebrow">SOC · DISCOVERY CONSOLE</div><h1 id="agent-title">Agente</h1><div id="agent-subtitle" class="subtitle">Cargando contexto del agente…</div></div>
+    <nav class="topnav" aria-label="Navegación principal"><a href="/">Monitor</a><a class="active" href="/agents">Agentes</a><a href="/settings">Configuración</a></nav>
+  </header>
+  <nav id="agent-context-nav" class="agent-context-nav" aria-label="Secciones del agente"></nav>
+  <section id="agent-summary" class="agent-card"><div class="empty">Cargando agente…</div></section>
+  <section id="agent-view-content" class="settings-panel"><h2 id="agent-view-title">Resumen</h2><p id="agent-view-message" class="muted">Cargando información…</p></section>
+</main>
+<script src="/agent-shell.js" defer></script>
+</body>
+</html>

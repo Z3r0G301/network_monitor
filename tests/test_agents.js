@@ -4,7 +4,7 @@ const fs=require('node:fs');
 const vm=require('node:vm');
 const path=require('node:path');
 
-const source=fs.readFileSync(path.join(__dirname,'../static/agents.js'),'utf8');
+const source=fs.readFileSync(path.join(__dirname,'../static/agent-scopes.js'),'utf8');
 const context=vm.createContext({crypto:{randomUUID:()=> '123e4567-e89b-42d3-a456-426614174000'}});
 vm.runInContext(source.slice(0,source.indexOf('\ninitializeAgents();')),context);
 const build=(form,scopes=[],existing=null)=>context.buildScope(form,scopes,existing);
@@ -103,9 +103,34 @@ test('generated slug is unique and names are rendered as text-safe HTML',()=>{
 });
 
 test('agent method controls are addressable by the form reader',()=>{
-  const html=fs.readFileSync(path.join(__dirname,'../static/agents.html'),'utf8');
+  const html=fs.readFileSync(path.join(__dirname,'../static/agent-scopes.html'),'utf8');
   for(const method of ['icmp','arp','tcp']) assert.match(html,new RegExp(`id="method-${method}"[^>]*data-method`));
   assert.match(html,/id="add-scope"[^>]*disabled/);
+});
+
+test('agent directory renders only catalog records and links the local record to its context',()=>{
+  const directory=fs.readFileSync(path.join(__dirname,'../static/agents.js'),'utf8');
+  const sandbox=vm.createContext({});
+  vm.runInContext(directory.slice(0,directory.indexOf('\ninitializeAgentDirectory();')),sandbox);
+  const cards=sandbox.renderAgentCards([{agent_id:'local',display_name:'Este servidor',kind:'local',health:'UP',scope_count:2,enabled_scope_count:1}]);
+  assert.match(cards,/href="\/agents\/local"/);
+  assert.match(cards,/Este servidor/);
+  assert.match(cards,/2 redes/);
+  assert.doesNotMatch(cards,/remote/);
+  const unsafe=sandbox.renderAgentCards([{agent_id:'<remote>',display_name:'<img onerror=x>',kind:'remote'}]);
+  assert.doesNotMatch(unsafe,/<img onerror=x>/);
+  assert.match(unsafe,/&lt;img onerror=x&gt;/);
+});
+
+test('agent navigation keeps the selected agent and scope on every destination',()=>{
+  const shell=fs.readFileSync(path.join(__dirname,'../static/agent-shell.js'),'utf8');
+  const sandbox=vm.createContext({});
+  vm.runInContext(shell.slice(0,shell.indexOf('\ninitializeAgentShell();')),sandbox);
+  const links=sandbox.buildAgentNavigation('local','hosts','scope-7');
+  for(const view of ['overview','hosts','scopes','topology','events','configuration']) {
+    assert.match(links,new RegExp(`/agents/local/${view === 'overview' ? '' : view}[^\"]*scope_id=scope-7`));
+  }
+  assert.equal(sandbox.escapeAgentShellText('<script>'),'&lt;script&gt;');
 });
 
 test('submitting the real scope form saves the new scope disabled and preserves the running one',async()=>{

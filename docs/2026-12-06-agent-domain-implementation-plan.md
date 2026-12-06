@@ -72,10 +72,10 @@
 - Agent detail subnavigation: `Resumen`, `Hosts/IPAM`, `Scopes`, `Topología`, `Eventos`, `Configuración`.
 - Add a shared agent navigation renderer that reads the agent id and selected view from the URL and emits links preserving `agent_id` and `scope_id`.
 
-- [ ] Test directory cards use API agent records, local card links to `/agents/local`, and unknown detail IDs return 404.
-- [ ] Test nav links retain the selected agent and scope.
-- [ ] Replace the current flat `/agents` scopes editor page with the directory and detail shell; keep the scope form for Task 5.
-- [ ] Run focused HTTP/Node tests and commit.
+- [x] Test directory cards use API agent records, local card links to `/agents/local`, and unknown detail IDs return 404.
+- [x] Test nav links retain the selected agent and scope.
+- [x] Replace the current flat `/agents` scopes editor page with the directory and detail shell; keep the scope form for Task 5.
+- [x] Run focused HTTP/Node tests and commit.
 
 ### Task 4: Global Monitor and per-agent Hosts/IPAM
 
