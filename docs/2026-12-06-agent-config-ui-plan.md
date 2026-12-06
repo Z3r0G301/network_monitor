@@ -58,7 +58,8 @@
 
 **Files:** all changed files.
 
-- [x] Review diff for scope activation, config field loss, auth/CSRF, responsive layout and API boundaries; initial review completed, final validation pending.
+- [x] Review diff for scope activation, config field loss, auth/CSRF, responsive layout and API boundaries; independent reviewer verdict: Ready.
 - [x] Fix findings and add regression tests; no probes are initiated by saving a disabled scope.
 - [x] Run the complete Python and Node suites: 125 Python and 71 JavaScript tests passed; `git diff --check` and syntax checks pass.
-- [ ] Re-review audit fixes and commit final state.
+- [x] Re-review audit fixes; reviewer found no remaining implementation findings.
+- [x] Commit final state.
