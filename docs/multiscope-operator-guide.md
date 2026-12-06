@@ -5,28 +5,33 @@ plantilla systemd inicia con `--bootstrap-disabled` y un scope de documentación
 apagado. El arranque CLI conserva el comportamiento legado salvo que se use
 esa opción; una revisión aplicada existente conserva su configuración.
 
-## Crear o modificar un scope
+## Crear o modificar una red
 
-1. Abre `/settings` y autentícate con la cuenta administrativa local.
-2. Descarga o conserva el documento runtime efectivo antes de editarlo.
-3. En **Configuración runtime**, edita el objeto JSON completo. Mantén cada
-   `id` UUID al cambiar etiquetas o límites; usa un ID nuevo para un asset de
-   red distinto. No reutilices slugs.
-4. Comprueba `cidr`, `collector_id`, `mode`, métodos permitidos e interfaz. L2
-   exige interfaz; L3 rechaza ARP. Los CIDR habilitados en el mismo colector
-   no pueden solaparse.
-5. Revisa `max_candidates`, `discovery_rate_per_second`, `max_in_flight`,
-   `interval_seconds`, `timeout_seconds` y `tcp_ports`. Son límites operativos
-   efectivos, no solo etiquetas.
-6. Deja `enabled: false` mientras validas. Cuando la autorización y el alcance
-   estén confirmados, establece `enabled: true` y pulsa **Validar y aplicar**.
-   Esa acción guarda el documento completo como una revisión administrativa.
-7. Comprueba que el estado indique la revisión aplicada y que Monitor/Topología
-   muestren el scope esperado.
+1. Abre `/agents`. La tarjeta **Este servidor** representa el agente local; su
+   identificador interno es `local`.
+2. Inicia sesión con la cuenta administrativa local para poder guardar cambios.
+3. Pulsa **Agregar red** y escribe un nombre visible, el rango CIDR y la
+   interfaz que llega al segmento. El sistema genera automáticamente el UUID
+   interno y el slug; no hay que escogerlos ni editarlos.
+4. Elige **Conectada directamente (L2)** si el servidor está en ese segmento,
+   o **Detrás de un router (L3)** si llega por una ruta IP. ARP queda
+   deshabilitado en L3. El formulario acepta hasta 256 direcciones candidatas.
+5. Selecciona ICMP, ARP y/o TCP. Los puertos TCP y los límites de cadencia,
+   concurrencia y timeout se editan en **Opciones avanzadas de sondeo**.
+6. Pulsa **Guardar red deshabilitada**. Revisar o guardar la configuración no
+   inicia sondeos.
+7. Cuando hayas confirmado autorización y rango, pulsa **Habilitar** en la
+   tarjeta. La confirmación muestra el CIDR y los métodos; aceptar inicia los
+   sondeos. Se puede deshabilitar desde la misma tarjeta.
+8. Si cambias CIDR, modo o interfaz de una red que estaba activa, el sistema la
+   guarda deshabilitada. Revisa los cambios y pulsa **Habilitar** por separado.
+9. Monitor y Topología permiten seleccionar el scope y muestran solo los
+   hosts de esa red.
 
 No deduzcas autorización a partir de una ruta, respuesta, vecino ARP o dato
 importado. Habilitar un scope autoriza al agente local a sondear los destinos
-que caben en el CIDR y el perfil. Este release admite IPv4.
+que caben en el CIDR y el perfil. Este release admite IPv4. La edición runtime
+es una revisión atómica protegida por sesión HTTPS, origen y CSRF.
 
 ## L2 frente a L3
 
@@ -65,10 +70,10 @@ y eventos SSE en el servidor.
 
 ## Revisiones, copias y recuperación
 
-Guarda el documento runtime completo fuera del repositorio antes de cambiarlo.
-La API requiere sesión HTTPS, origen válido y CSRF. La validación ocurre antes
-de solicitar la revisión. Si la aplicación falla, el coordinador conserva la
-última configuración efectiva e informa un código de error acotado.
+La aplicación guarda cada edición como una revisión runtime. Si la validación
+falla, la configuración efectiva anterior sigue vigente y la pantalla muestra
+el motivo devuelto por el validador. Si la aplicación falla, el coordinador
+conserva la última configuración efectiva.
 
 La primera migración operativa crea una copia de la base antes de transformar
 el inventario. Antes de actualizar la aplicación, haz una copia consistente

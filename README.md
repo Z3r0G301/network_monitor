@@ -10,8 +10,8 @@ de topología lógica en tiempo real.
   observados.
 - Priorización de reintentos, estados `UP`, `RETRYING` y `DOWN`, y retención de
   eventos.
-- Interfaz web con inventario, búsqueda avanzada, configuración de solo lectura
-  y una vista de topología mediante SSE.
+- Interfaz web con inventario, búsqueda avanzada, configuración por agentes
+  desde formularios y una vista de topología mediante SSE.
 - Administración local con autenticación, sesiones seguras y protección CSRF.
 - Servicio systemd de ejemplo y pruebas de Python y Node.js.
 
@@ -56,13 +56,20 @@ interfaz local y puede usar ICMP, ARP y TCP; solo la evidencia ARP L2 puede
 asociar una MAC. L3 usa ICMP y/o TCP a través de rutas existentes y no atribuye
 MAC. Los segmentos habilitados en un mismo colector no pueden solaparse.
 
-En `/settings`, el panel **Configuración runtime** permite enviar el documento
-completo de scopes y límites como una revisión atómica. La acción requiere una
-sesión administrativa HTTPS y protección CSRF. Una revisión inválida o que no
-se aplique deja vigente la configuración runtime anterior. Los scopes
-deshabilitados conservan sus hosts como `PAUSED`; habilitarlos inicia el
-sondeo, por lo que solo se debe hacer después de confirmar autorización y
-alcance.
+En `/agents`, el agente **Este servidor** muestra las redes asignadas y permite
+crearlas o editarlas con formularios. El UUID interno y el slug se generan
+automáticamente; no hay que elegirlos ni editar JSON. Una red nueva queda
+deshabilitada y solo empieza a sondearse después de pulsar **Habilitar** y
+confirmar su alcance. Cambiar el CIDR, modo o interfaz de una red activa la
+guarda deshabilitada para exigir esa confirmación por separado. Los cambios
+requieren sesión administrativa HTTPS y protección CSRF. Una revisión inválida
+o que no se aplique deja vigente la configuración runtime anterior. Los scopes
+deshabilitados conservan sus hosts como `PAUSED`.
+
+La página `/settings` mantiene las preferencias y el diagnóstico efectivo en
+solo lectura; desde ahí se accede a **Agentes** para administrar redes. El
+servidor local es el agente predeterminado. Agentes remotos aparecerán ahí
+cuando esté implementado su proceso de vinculación.
 
 Cada perfil acota el tamaño del segmento, puertos TCP, tasa de descubrimiento,
 concurrencia, timeout e intervalos. Un presupuesto más bajo tarda más en cubrir
@@ -85,7 +92,7 @@ si se repite una IP o MAC.
 
 ```bash
 python3 -m unittest discover -s tests -v
-node --test tests/test_queries.js tests/test_settings.js tests/test_auth_ui.js tests/test_topology.js
+node --test tests/test_queries.js tests/test_agents.js tests/test_settings.js tests/test_auth_ui.js tests/test_topology.js
 ```
 
 ## Datos locales

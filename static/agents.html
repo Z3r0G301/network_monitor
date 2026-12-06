@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agentes · SOC Host Monitor</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<main class="settings-page agents-page">
+  <header class="topbar">
+    <div class="brand"><div class="eyebrow">SOC · DISCOVERY CONSOLE</div><h1>Agentes</h1><div class="subtitle">Equipos que ejecutan sondeos y las redes que tienen asignadas</div></div>
+    <nav class="topnav" aria-label="Navegación principal"><a href="/">Monitor</a><a href="/topology">Topología</a><a class="active" href="/agents">Agentes</a><a href="/settings">Configuración</a></nav>
+  </header>
+
+  <section class="settings-panel auth-panel" aria-labelledby="auth-title">
+    <div class="settings-heading"><div><div class="eyebrow">ADMINISTRACIÓN</div><h2 id="auth-title">Sesión administrativa</h2></div><span id="auth-state" class="muted">Comprobando…</span></div>
+    <form id="login-form" class="login-form" hidden><input id="login-user" autocomplete="username" placeholder="Usuario" aria-label="Usuario administrativo" maxlength="64" required><input id="login-password" type="password" autocomplete="current-password" placeholder="Contraseña" aria-label="Contraseña administrativa" maxlength="1024" required><button id="login-submit" type="submit">Iniciar sesión</button></form>
+    <button id="logout-button" type="button" hidden>Cerrar sesión</button><p id="auth-status" class="muted" role="status" aria-live="polite"></p>
+  </section>
+
+  <section class="agent-card" aria-labelledby="local-agent-title">
+    <div class="agent-card-heading">
+      <div class="agent-avatar" aria-hidden="true">S</div>
+      <div class="agent-heading-copy"><div class="eyebrow">AGENTE PREDETERMINADO</div><h2 id="local-agent-title">Este servidor</h2><p>El servidor también ejecuta los sondeos de sus redes locales.</p></div>
+      <span id="local-agent-status" class="agent-state">Cargando…</span>
+    </div>
+    <div class="agent-facts"><div><span>Identificador</span><b>local</b></div><div><span>Tipo</span><b>Servidor y agente</b></div><div><span>Redes asignadas</span><b id="scope-count">—</b></div><div><span>Revisión aplicada</span><b id="agent-revision">—</b></div></div>
+  </section>
+
+  <section class="settings-panel" aria-labelledby="scopes-title">
+    <div class="settings-heading"><div><div class="eyebrow">REDES ASIGNADAS A ESTE SERVIDOR</div><h2 id="scopes-title">Redes monitoreadas</h2></div><button id="add-scope" type="button" class="primary-action" disabled>Agregar red</button></div>
+    <p class="muted agent-help">Cada red conserva su identidad y métodos. Las redes nuevas se guardan deshabilitadas; habilítalas después de revisar el rango y confirmar que tienes autorización para sondearlo.</p>
+    <div id="scope-list" class="scope-list" aria-live="polite"><div class="empty">Cargando redes…</div></div>
+    <div id="remote-agents-note" class="remote-agents-note"><span aria-hidden="true">＋</span><div><b>¿Necesitas otro agente?</b><p>Los agentes remotos aparecerán aquí cuando los vincules con este servidor.</p></div></div>
+  </section>
+
+  <section id="scope-editor-panel" class="settings-panel scope-editor-panel" aria-labelledby="scope-editor-title" hidden>
+    <div class="settings-heading"><div><div class="eyebrow">CONFIGURAR RED</div><h2 id="scope-editor-title">Agregar red</h2></div></div>
+    <form id="scope-form">
+      <div class="scope-form-grid">
+        <label class="setting-field">Nombre visible<input id="scope-name" name="name" maxlength="100" placeholder="Casa, oficina, laboratorio…" required></label>
+        <label class="setting-field">Rango de red (CIDR)<input id="scope-cidr" name="cidr" inputmode="url" placeholder="192.168.1.0/24" required><small>Indica el segmento autorizado. Por ahora se admiten hasta 256 direcciones candidatas por red.</small></label>
+        <label class="setting-field">Tipo de conexión<select id="scope-mode" name="mode"><option value="l2">Conectada directamente (L2)</option><option value="l3">Detrás de un router (L3)</option></select><small id="mode-help">L2 permite usar ARP y observar MAC en este segmento.</small></label>
+        <label class="setting-field">Interfaz de salida<input id="scope-interface" name="interface" maxlength="64" placeholder="enp0s3"><small>Nombre de interfaz del servidor que llega a esta red.</small></label>
+      </div>
+      <fieldset class="probe-methods"><legend>Métodos de sondeo</legend>
+        <label><input id="method-icmp" type="checkbox" value="icmp" data-method><span><b>ICMP</b><small>Ping</small></span></label>
+        <label id="arp-method-label"><input id="method-arp" type="checkbox" value="arp" data-method><span><b>ARP</b><small>Solo en red L2 directa</small></span></label>
+        <label><input id="method-tcp" type="checkbox" value="tcp" data-method><span><b>TCP</b><small>Puertos seleccionados</small></span></label>
+        <label class="setting-field tcp-ports-field">Puertos TCP<input id="tcp-ports" name="tcp_ports" inputmode="numeric" placeholder="22, 80, 443, 8080"><small>Puertos concretos que el agente comprobará.</small></label>
+      </fieldset>
+      <details class="advanced-scope-settings"><summary>Opciones avanzadas de sondeo</summary>
+        <div class="scope-form-grid advanced-grid">
+          <label class="setting-field">Intervalo entre checks (segundos)<input id="profile-interval" type="number" min="1" max="3600" step="1"></label>
+          <label class="setting-field">Timeout (segundos)<input id="profile-timeout" type="number" min="0.1" max="60" step="0.1"></label>
+          <label class="setting-field">Concurrencia máxima<input id="profile-workers" type="number" min="1" max="64" step="1"></label>
+          <label class="setting-field">Tasa de descubrimiento (sondas/segundo)<input id="profile-rate" type="number" min="1" max="1024" step="1"></label>
+          <label class="setting-field">Máximo de direcciones candidatas<input id="profile-candidates" type="number" min="1" max="256" step="1"></label>
+          <label class="setting-field">Pausas entre reintentos (segundos)<input id="profile-retries" placeholder="1, 2"></label>
+        </div>
+      </details>
+      <div class="scope-form-actions"><button id="scope-cancel" type="button" class="secondary-action">Cancelar</button><button id="scope-submit" type="submit" class="primary-action">Guardar red deshabilitada</button><span id="scope-form-status" class="muted" role="status" aria-live="polite"></span></div>
+    </form>
+  </section>
+  <p id="agents-status" class="muted" role="status" aria-live="polite">Cargando configuración…</p>
+</main>
+<script src="/agents.js" defer></script>
+</body>
+</html>

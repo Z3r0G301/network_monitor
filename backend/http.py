@@ -144,7 +144,7 @@ def make_handler(store, static_dir, config=None, admin=None, auth=None, monitor=
                         pass
                 self._json(200, snapshot)
                 return
-            assets = {"/": ("index.html", "text/html; charset=utf-8"), "/index.html": ("index.html", "text/html; charset=utf-8"), "/settings": ("settings.html", "text/html; charset=utf-8"), "/topology": ("topology.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"), "/settings.js": ("settings.js", "text/javascript; charset=utf-8"), "/topology.js": ("topology.js", "text/javascript; charset=utf-8"), "/topology-page.js": ("topology-page.js", "text/javascript; charset=utf-8"), "/query-engine.js": ("query-engine.js", "text/javascript; charset=utf-8"), "/styles.css": ("styles.css", "text/css; charset=utf-8")}
+            assets = {"/": ("index.html", "text/html; charset=utf-8"), "/index.html": ("index.html", "text/html; charset=utf-8"), "/agents": ("agents.html", "text/html; charset=utf-8"), "/settings": ("settings.html", "text/html; charset=utf-8"), "/topology": ("topology.html", "text/html; charset=utf-8"), "/agents.js": ("agents.js", "text/javascript; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"), "/settings.js": ("settings.js", "text/javascript; charset=utf-8"), "/topology.js": ("topology.js", "text/javascript; charset=utf-8"), "/topology-page.js": ("topology-page.js", "text/javascript; charset=utf-8"), "/query-engine.js": ("query-engine.js", "text/javascript; charset=utf-8"), "/styles.css": ("styles.css", "text/css; charset=utf-8")}
             if path in assets:
                 self._asset(*assets[path])
                 return
@@ -167,8 +167,10 @@ def make_handler(store, static_dir, config=None, admin=None, auth=None, monitor=
                     desired = RuntimeConfig(revision, candidate.scopes, candidate.global_workers, candidate.retention_seconds)
                     result = coordinator.apply(revision, desired)
                     self._json(200 if result.applied else 409, {"revision":revision,"applied":result.applied,"code":result.code})
-                except (ValueError, KeyError, TypeError, json.JSONDecodeError):
-                    self._json(400, {"error":"invalid runtime configuration"})
+                except (ValueError, KeyError, TypeError, json.JSONDecodeError) as error:
+                    # Typed validation errors are safe field-level guidance;
+                    # do not return internal exceptions from later operations.
+                    self._json(400, {"error":str(error) or "invalid runtime configuration"})
                 return
             prefix, suffix = "/api/hosts/", "/description"
             if not (request.path.startswith(prefix) and request.path.endswith(suffix)):

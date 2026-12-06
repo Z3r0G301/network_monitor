@@ -54,3 +54,23 @@ test('administrative action text is never interpreted as HTML',()=>{
   assert.ok(s.elements.get('#setting-last-event').textContent.startsWith(action));
   assert.equal(s.elements.get('#setting-last-event').innerHTML,undefined);
 });
+
+test('scope editing is replaced with a link to the Agents module',()=>{
+  const html=fs.readFileSync(path.join(__dirname,'../static/settings.html'),'utf8');
+  assert.doesNotMatch(html,/<textarea[^>]*id="scopes-editor"/);
+  assert.doesNotMatch(html,/id="scopes-save"/);
+  assert.match(html,/href="\/agents"/);
+});
+
+test('read-only runtime summary lists configured scopes and effective global worker count',async()=>{
+  const s=settings({global_workers:12,retention_seconds:900,scopes:[
+    {name:'Casa',cidr:'192.0.2.0/24',interface:'eth0',methods:['icmp','arp'],probe_profile:{interval_seconds:5,timeout_seconds:1,tcp_ports:[22]}},
+    {name:'Oficina',cidr:'198.51.100.0/24',interface:'eth1',methods:['tcp'],probe_profile:{interval_seconds:15,timeout_seconds:2,tcp_ports:[443]}}
+  ]});
+  await s.run('loadMonitorConfig()');
+  assert.equal(s.elements.get('#setting-network').textContent,'Casa (192.0.2.0/24) · Oficina (198.51.100.0/24)');
+  assert.equal(s.elements.get('#setting-interface').textContent,'eth0, eth1');
+  assert.match(s.elements.get('#setting-workers').textContent,/12 globales/);
+  assert.equal(s.elements.get('#setting-methods').textContent,'ICMP · ARP · TCP (22, 443)');
+  assert.match(s.elements.get('#settings-status').textContent,/Agentes/);
+});

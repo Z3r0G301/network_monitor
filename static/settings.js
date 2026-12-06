@@ -53,19 +53,23 @@ async function loadMonitorConfig() {
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const config = await response.json();
     settingsState.runtime = config;
-    const editor = document.querySelector('#scopes-editor');
-    if (editor && document.activeElement !== editor && Array.isArray(config.scopes)) {
-      editor.value = JSON.stringify({scopes:config.scopes, global_workers:config.global_workers, retention_seconds:config.retention_seconds}, null, 2);
-    }
-    document.querySelector('#setting-network').textContent = config.network || '—';
-    document.querySelector('#setting-interface').textContent = config.interface || '—';
-    document.querySelector('#setting-polling').textContent = `${config.interval_seconds ?? '—'} s / ${config.timeout_seconds ?? '—'} s`;
-    document.querySelector('#setting-workers').textContent = `${config.workers ?? '—'} globales / presencia ${Math.max(0, (config.discovery_workers ?? 0) - (config.tcp_discovery_workers ?? 0))} / TCP ${config.tcp_discovery_workers ?? '—'}`;
-    document.querySelector('#setting-methods').textContent = `ICMP · ARP · TCP (${(config.tcp_ports || []).join(', ')})`;
+    document.querySelector('#setting-network').textContent = Array.isArray(config.scopes) && config.scopes.length
+      ? config.scopes.map(scope => `${scope.name} (${scope.cidr})`).join(' · ')
+      : (config.network || '—');
+    document.querySelector('#setting-interface').textContent = Array.isArray(config.scopes) && config.scopes.length
+      ? [...new Set(config.scopes.map(scope => scope.interface).filter(Boolean))].join(', ') || 'Automática'
+      : (config.interface || '—');
+    document.querySelector('#setting-polling').textContent = Array.isArray(config.scopes) && config.scopes.length
+      ? config.scopes.map(scope => `${scope.name}: ${scope.probe_profile?.interval_seconds ?? '—'} s / ${scope.probe_profile?.timeout_seconds ?? '—'} s`).join(' · ')
+      : `${config.interval_seconds ?? '—'} s / ${config.timeout_seconds ?? '—'} s`;
+    document.querySelector('#setting-workers').textContent = `${config.global_workers ?? config.workers ?? '—'} globales`;
+    const methods=Array.isArray(config.scopes) ? [...new Set(config.scopes.flatMap(scope=>scope.methods || []))] : ['icmp','arp','tcp'];
+    const ports=Array.isArray(config.scopes) ? [...new Set(config.scopes.flatMap(scope=>scope.probe_profile?.tcp_ports || []))] : (config.tcp_ports || []);
+    document.querySelector('#setting-methods').textContent = `${methods.map(method=>method.toUpperCase()).join(' · ')}${ports.length ? ` (${ports.join(', ')})` : ''}`;
     document.querySelector('#setting-retention').textContent = `${config.retention_seconds ?? '—'} s`;
     document.querySelector('#setting-storage').textContent = `${config.timestamp_storage || 'UTC'} · epochs`;
     const available = renderAdministration(config.administration);
-    document.querySelector('#settings-status').textContent = available ? 'Configuración efectiva cargada; cambios operativos están bloqueados en esta fase.' : 'Configuración efectiva cargada; estado administrativo no disponible.';
+    document.querySelector('#settings-status').textContent = available ? 'Configuración efectiva cargada. Los cambios de redes se administran en Agentes.' : 'Configuración efectiva cargada; diagnóstico administrativo no disponible. Los cambios de redes se administran en Agentes.';
   } catch (error) {
     renderAdministration(null);
     document.querySelector('#settings-status').textContent = `No se puede cargar la configuración: ${error.message}`;
@@ -111,21 +115,6 @@ document.querySelector('#logout-button').addEventListener('click', async () => {
   } catch (_) { document.querySelector('#auth-status').textContent = 'No se pudo confirmar el cierre; vuelve a intentarlo.'; }
   finally { button.disabled = false; }
 });
-document.querySelector('#scopes-save').addEventListener('click', async () => {
-  const button = document.querySelector('#scopes-save'), status = document.querySelector('#scopes-status');
-  button.disabled = true; status.textContent = '';
-  try {
-    if (!csrfToken) throw new Error('Inicia sesión para aplicar cambios.');
-    const payload = JSON.parse(document.querySelector('#scopes-editor').value);
-    const response = await fetch('/api/config/scopes', {method:'PUT', headers:{'Content-Type':'application/json','X-CSRF-Token':csrfToken}, body:JSON.stringify(payload)});
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || result.code || `HTTP ${response.status}`);
-    status.textContent = `Revisión ${result.revision} aplicada.`;
-    await loadMonitorConfig();
-  } catch (error) { status.textContent = `No se aplicó: ${error.message}`; }
-  finally { button.disabled = false; }
-});
-
 loadSettings();
 loadSession().catch(() => { document.querySelector('#auth-state').textContent = 'No disponible'; });
 loadMonitorConfig();

@@ -84,6 +84,17 @@ class AuthHTTPTests(unittest.TestCase):
         self.assertEqual(status,200)
         self.assertFalse(json.loads(self.request("GET", "/api/auth/session", headers={"Cookie":cookie})[2])["authenticated"])
 
+    def test_agents_page_and_script_are_served_as_separate_assets(self):
+        status, headers, page = self.request("GET", "/agents")
+        self.assertEqual(status, 200)
+        self.assertIn("text/html", headers["Content-Type"])
+        self.assertIn(b"Agentes", page)
+        self.assertIn(b"Este servidor", page)
+        status, headers, script = self.request("GET", "/agents.js")
+        self.assertEqual(status, 200)
+        self.assertIn("javascript", headers["Content-Type"])
+        self.assertIn(b"collector_id", script)
+
     def test_put_rejects_missing_auth_csrf_and_wrong_or_absent_origin(self):
         cookie, csrf, _ = self.login()
         path="/api/hosts/test/description"
@@ -182,3 +193,15 @@ class AuthHTTPTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertTrue(json.loads(body)["applied"])
         self.coordinator.apply.assert_called_once()
+
+    def test_scope_validation_returns_a_field_level_reason(self):
+        payload=self.runtime.public_snapshot()
+        payload["scopes"][0]["methods"].append("arp")
+        cookie,csrf,_=self.login()
+        headers={"Content-Type":"application/json","Cookie":cookie,"Origin":self.origin,"X-CSRF-Token":csrf}
+
+        status,_,body=self.request("PUT","/api/config/scopes",payload,headers)
+
+        self.assertEqual(status,400)
+        self.assertEqual(json.loads(body)["error"],"ARP no está permitido en L3")
+        self.coordinator.apply.assert_not_called()

@@ -10,7 +10,7 @@
 <main class="settings-page">
   <header class="topbar">
     <div class="brand"><div class="eyebrow">SOC · DISCOVERY CONSOLE</div><h1>Configuración</h1><div class="subtitle">Preferencias visuales y configuración efectiva</div></div>
-    <nav class="topnav" aria-label="Navegación principal"><a href="/">Monitor</a><a href="/topology">Topología</a><a class="active" href="/settings">Configuración</a></nav>
+    <nav class="topnav" aria-label="Navegación principal"><a href="/">Monitor</a><a href="/topology">Topología</a><a href="/agents">Agentes</a><a class="active" href="/settings">Configuración</a></nav>
   </header>
   <section class="settings-panel" aria-labelledby="settings-title">
     <div class="settings-heading"><div><div class="eyebrow">PREFERENCIAS LOCALES</div><h2 id="settings-title">Visualización</h2></div><span class="muted">Se guarda en este navegador</span></div>
@@ -25,7 +25,7 @@
     <button id="logout-button" type="button" hidden>Cerrar sesión</button><p id="auth-status" class="muted" role="status" aria-live="polite"></p>
   </section>
   <section class="settings-panel" aria-labelledby="effective-title">
-    <div class="settings-heading"><div><div class="eyebrow">CONFIGURACIÓN EFECTIVA</div><h2 id="effective-title">Monitor</h2></div><span class="muted">Solo lectura · se define al arrancar</span></div>
+    <div class="settings-heading"><div><div class="eyebrow">CONFIGURACIÓN EFECTIVA</div><h2 id="effective-title">Runtime del servidor</h2></div><span class="muted">Solo lectura · revisión aplicada · cambios operativos en Agentes</span></div>
     <div class="settings-grid">
       <div class="setting-value"><span>Red monitoreada</span><b id="setting-network">—</b></div>
       <div class="setting-value"><span>Interfaz</span><b id="setting-interface">—</b></div>
@@ -47,10 +47,9 @@
       <div class="setting-value"><span>Último evento</span><b id="setting-last-event">—</b></div>
     </div>
   </section>
-  <section class="settings-panel" aria-labelledby="scopes-title">
-    <div class="settings-heading"><div><div class="eyebrow">SCOPES DE MONITOREO</div><h2 id="scopes-title">Configuración runtime</h2></div><span class="muted">Documento completo · aplicación atómica</span></div>
-    <textarea id="scopes-editor" rows="14" spellcheck="false" aria-label="Configuración JSON de scopes"></textarea>
-    <div class="settings-actions"><button id="scopes-save" type="button">Validar y aplicar</button><span id="scopes-status" class="muted" role="status"></span></div>
+  <section class="settings-panel" aria-labelledby="agents-link-title">
+    <div class="settings-heading"><div><div class="eyebrow">CONFIGURACIÓN OPERATIVA</div><h2 id="agents-link-title">Agentes y redes</h2></div><a class="settings-link" href="/agents">Administrar agentes →</a></div>
+    <p class="muted">El servidor y sus redes se administran desde el módulo Agentes. La configuración efectiva que aparece aquí es de solo lectura.</p>
   </section>
   <p id="settings-status" class="muted" role="status" aria-live="polite">Cargando configuración…</p>
 </main>

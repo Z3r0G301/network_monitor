@@ -30,28 +30,29 @@
 
 **Files:** `backend/http.py`, `static/index.html`, `static/settings.html`, `static/topology.html`, new `static/agents.html`, `tests/test_auth_http.py`.
 
-- [ ] Add `/agents` and `/agents.js` static routes and navigation links.
-- [ ] Add a page shell showing the local server and its scopes container.
-- [ ] Test the page route and static asset MIME/availability.
-- [ ] Run the focused HTTP test and commit.
+- [x] Add `/agents` and `/agents.js` static routes and navigation links.
+- [x] Add a page shell showing the local server and its scopes container.
+- [x] Test the page route and static asset MIME/availability.
+- [x] Run the focused HTTP test; result: pass.
 
 ### Task 2: Accessible scope forms and lifecycle
 
 **Files:** new `static/agents.js`, `static/styles.css`, `tests/test_agents.js`.
 
-- [ ] Add tests for local-agent rendering, generated UUID/slug, L2/L3 method choices, create-disabled default, and edit preservation.
-- [ ] Verify the tests fail before implementation.
-- [ ] Implement load/render/add/edit/save/enable/disable using the existing authenticated API. Keep auth form on the page and preserve current global workers/retention values in the request.
-- [ ] Verify the focused Node tests pass and commit.
+- [x] Add tests for local-agent rendering, generated UUID/slug, L2/L3 method choices, create-disabled default, and edit preservation.
+- [x] Verify the tests fail before implementation.
+- [x] Implement load/render/add/edit/save/enable/disable using the existing authenticated API. Keep auth form on the page and preserve current global workers/retention values in the request.
+- [x] Verify focused Node and authenticated HTTP tests pass.
 
 ### Task 3: Remove JSON editing and retain read-only diagnostics
 
 **Files:** `static/settings.html`, `static/settings.js`, `tests/test_settings.js`, `README.md`, `docs/multiscope-operator-guide.md`.
 
-- [ ] Add a test asserting settings has no JSON editor and links to Agents.
-- [ ] Remove the JSON editor/save handler; keep effective config and revision state read-only.
-- [ ] Update operator docs with the new UI and explicit activation behavior.
-- [ ] Run all Python and Node tests and commit.
+- [x] Add tests asserting settings has no JSON editor, links to Agents and summarizes multi-scope runtime data.
+- [x] Remove the JSON editor/save handler; keep effective config and revision state read-only.
+- [x] Update operator docs with the new UI and explicit activation behavior.
+- [x] Run all Python and Node tests: 125 Python and 69 JavaScript tests passed.
+- [x] Commit is pending after independent final audit.
 
 ### Task 4: Independent audit and final verification
 
