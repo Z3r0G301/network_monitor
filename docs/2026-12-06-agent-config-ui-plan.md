@@ -1,0 +1,62 @@
+# Agent Configuration UI Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Add an Agents module with the local server as the default agent and manage its network scopes using accessible forms instead of JSON.
+
+**Architecture:** Keep the existing runtime-config API and validation contract. Add a focused `/agents` frontend that reads `/api/config`, builds typed scope objects, and submits the full atomic revision through the existing authenticated endpoint. The server remains the only supported collector; remote enrollment is deferred.
+
+**Tech Stack:** Python stdlib HTTP server, vanilla JavaScript, HTML/CSS, unittest, Node test runner.
+
+**Spec:** `docs/2026-12-06-agentes-ui-design.md`
+
+## Global Constraints
+
+- No new network scope may be enabled as a side effect.
+- Do not send probes or change active services.
+- Preserve backend scope validation, admin authentication, CSRF and atomic apply.
+- Do not expose a user-editable ID or require JSON editing.
+- Preserve existing scope IDs, slugs, enabled flags and profiles when reading/editing.
+
+## Review Focus
+
+- Invalid CIDR, unsupported L2/L3 methods and out-of-range ports: backend validation rejects the whole revision; tests cover invalid submissions.
+- Empty/duplicate generated slug or UUID: stable unique generation; Node tests cover deterministic collisions.
+- Missing auth/CSRF: request is blocked with existing contract; UI test verifies no unauthenticated save.
+- Refresh during text edits: form state remains stable; UI does not poll while a modal/editor is dirty.
+- Existing server config: values load and serialize without unintended field loss; test round-trip preserves current scope settings.
+
+### Task 1: Routes, navigation and Agents shell
+
+**Files:** `backend/http.py`, `static/index.html`, `static/settings.html`, `static/topology.html`, new `static/agents.html`, `tests/test_auth_http.py`.
+
+- [ ] Add `/agents` and `/agents.js` static routes and navigation links.
+- [ ] Add a page shell showing the local server and its scopes container.
+- [ ] Test the page route and static asset MIME/availability.
+- [ ] Run the focused HTTP test and commit.
+
+### Task 2: Accessible scope forms and lifecycle
+
+**Files:** new `static/agents.js`, `static/styles.css`, `tests/test_agents.js`.
+
+- [ ] Add tests for local-agent rendering, generated UUID/slug, L2/L3 method choices, create-disabled default, and edit preservation.
+- [ ] Verify the tests fail before implementation.
+- [ ] Implement load/render/add/edit/save/enable/disable using the existing authenticated API. Keep auth form on the page and preserve current global workers/retention values in the request.
+- [ ] Verify the focused Node tests pass and commit.
+
+### Task 3: Remove JSON editing and retain read-only diagnostics
+
+**Files:** `static/settings.html`, `static/settings.js`, `tests/test_settings.js`, `README.md`, `docs/multiscope-operator-guide.md`.
+
+- [ ] Add a test asserting settings has no JSON editor and links to Agents.
+- [ ] Remove the JSON editor/save handler; keep effective config and revision state read-only.
+- [ ] Update operator docs with the new UI and explicit activation behavior.
+- [ ] Run all Python and Node tests and commit.
+
+### Task 4: Independent audit and final verification
+
+**Files:** all changed files.
+
+- [ ] Review diff for scope activation, config field loss, auth/CSRF, responsive layout and API boundaries.
+- [ ] Fix findings with regression tests.
+- [ ] Run the complete Python and Node suites, inspect `git diff --check` and commit final state.
