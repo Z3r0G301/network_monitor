@@ -1,6 +1,6 @@
 const TOPOLOGY_SHOW_UNOBSERVED_KEY = 'soc-topology-show-unobserved';
-const topologyState = {payload:null, fetchedAt:0, probes:new Map(), seenEvents:new Set(), telemetryConnected:false, showUnobserved:false, selectedScopeId:null, refreshGeneration:0, refreshController:null, stream:null, streamScopeId:null};
-try { topologyState.selectedScopeId = localStorage.getItem('soc-monitor-selected-scope') || null; } catch (_) {}
+const topologyContext = currentAgentContext();
+const topologyState = {agentId:topologyContext.agentId, payload:null, fetchedAt:0, probes:new Map(), seenEvents:new Set(), telemetryConnected:false, showUnobserved:false, selectedScopeId:readAgentScopePreference(localStorage,topologyContext.agentId,topologyContext.scopeId), refreshGeneration:0, refreshController:null, stream:null, streamScopeId:null};
 let topologyAnimationFrame = null;
 
 /** Carga una preferencia visual local; nunca modifica el alcance del agente. */
@@ -54,8 +54,9 @@ function connectProbeStream() {
   const scopeId = topologyState.selectedScopeId;
   if (topologyState.stream && topologyState.streamScopeId === scopeId) return;
   topologyState.stream?.close();
-  const query = scopeId ? `?scope_id=${encodeURIComponent(scopeId)}` : '';
-  const stream = topologyState.stream = new EventSource(`/api/probes/stream${query}`);
+  const query = new URLSearchParams({agent_id:topologyState.agentId});
+  if (scopeId) query.set('scope_id',scopeId);
+  const stream = topologyState.stream = new EventSource(`/api/probes/stream?${query}`);
   topologyState.streamScopeId = scopeId;
   stream.onopen = () => {
     if (topologyState.stream === stream) topologyState.telemetryConnected = true;
@@ -74,12 +75,17 @@ async function refreshTopology() {
   const controller = topologyState.refreshController = new AbortController();
   try {
     const query = topologyState.selectedScopeId ? `?scope_id=${encodeURIComponent(topologyState.selectedScopeId)}` : '';
-    const response = await fetch(`/api/state${query}`, {cache:'no-store', signal:controller.signal});
+    const response = await fetch(`/api/agents/${encodeURIComponent(topologyState.agentId)}/state${query}`, {cache:'no-store', signal:controller.signal});
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const payload = await response.json();
     if (generation !== topologyState.refreshGeneration) return;
     topologyState.payload = payload;
     topologyState.selectedScopeId = topologyState.payload.selected_scope_id || null;
+    if (topologyState.selectedScopeId) {
+      topologyState.probes.forEach((probe,id) => { if (probe.scope_id && probe.scope_id !== topologyState.selectedScopeId) topologyState.probes.delete(id); });
+    }
+    if (topologyState.selectedScopeId) saveAgentScopePreference(localStorage,topologyState.agentId,topologyState.selectedScopeId);
+    syncAgentScopeContext(topologyState.agentId,'topology',topologyState.selectedScopeId);
     connectProbeStream();
     const selector = document.querySelector('#topology-scope-select');
     if (selector && Array.isArray(payload.scopes)) {
@@ -137,11 +143,11 @@ loadTopologyPreference();
 bindTopologyPreference();
 document.querySelector('#topology-scope-select')?.addEventListener('change', event => {
   topologyState.selectedScopeId = event.currentTarget.value || null;
-  try { localStorage.setItem('soc-monitor-selected-scope', topologyState.selectedScopeId || ''); } catch (_) {}
+  saveAgentScopePreference(localStorage,topologyState.agentId,topologyState.selectedScopeId);
+  syncAgentScopeContext(topologyState.agentId,'topology',topologyState.selectedScopeId);
   topologyState.probes.clear(); topologyState.seenEvents.clear();
   connectProbeStream();
   refreshTopology();
 });
 refreshTopology();
-connectProbeStream();
 setInterval(refreshTopology, 5000);

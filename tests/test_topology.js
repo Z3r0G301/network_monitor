@@ -161,10 +161,13 @@ function topologyPage(savedPreference = null, EventSource = undefined) {
     if (selector === '[data-topology-status]') return status;
     return null;
   }};
-  const context = vm.createContext({document, Date, console, requestAnimationFrame:() => 1, localStorage:{
-    getItem:key => key === 'soc-topology-show-unobserved' ? savedPreference : null,
-    setItem:(key, value) => values.set(key, value)
-  }, window:{SocTopology:{render(...args) { calls.push(args); }}}, setInterval() {}, EventSource});
+  const storage = {getItem:key => key === 'soc-topology-show-unobserved' ? savedPreference : values.get(key) || null,
+    setItem:(key, value) => values.set(key, value), removeItem:key => values.delete(key)};
+  const context = vm.createContext({document, Date, console, URL, URLSearchParams, requestAnimationFrame:() => 1,
+    currentAgentContext:()=>({agentId:'local',view:'topology',scopeId:null}),
+    readAgentScopePreference:(store,agent,query)=>query || store.getItem(`soc-monitor-scope:${agent}`) || null,
+    saveAgentScopePreference:(store,agent,scope)=>scope ? store.setItem(`soc-monitor-scope:${agent}`,scope) : store.removeItem(`soc-monitor-scope:${agent}`),
+    localStorage:storage, window:{location:{href:'https://example.test/agents/local/topology'},history:{replaceState(){ }},SocTopology:{render(...args) { calls.push(args); }}}, setInterval() {}, EventSource});
   const source = fs.readFileSync('static/topology-page.js', 'utf8');
   // Keep the complete selector handler. Scope selection also refreshes the
   // page, so the first occurrence now lives inside that handler rather than
@@ -239,7 +242,15 @@ test('topology opens its telemetry stream for the selected scope and replaces it
   page.run("topologyState.selectedScopeId='scope-a'; connectProbeStream()");
   page.run("topologyState.selectedScopeId='scope-b'; connectProbeStream()");
 
-  assert.equal(streams[0].url, '/api/probes/stream?scope_id=scope-a');
+  assert.equal(streams[0].url, '/api/probes/stream?agent_id=local&scope_id=scope-a');
   assert.equal(streams[0].closed, true);
-  assert.equal(streams[1].url, '/api/probes/stream?scope_id=scope-b');
+  assert.equal(streams[1].url, '/api/probes/stream?agent_id=local&scope_id=scope-b');
+});
+
+test('topology state and telemetry use the agent-scoped contracts', () => {
+  const source=fs.readFileSync('static/topology-page.js','utf8');
+  assert.match(source,/\/api\/agents\/\$\{encodeURIComponent\(topologyState\.agentId\)\}\/state/);
+  assert.match(source,/new URLSearchParams\(\{agent_id:topologyState\.agentId\}\)/);
+  assert.match(source,/readAgentScopePreference\(localStorage,topologyContext\.agentId,topologyContext\.scopeId\)/);
+  assert.match(source,/saveAgentScopePreference\(localStorage,topologyState\.agentId/);
 });

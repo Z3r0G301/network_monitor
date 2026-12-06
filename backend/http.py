@@ -264,9 +264,30 @@ def make_handler(store, static_dir, config=None, admin=None, auth=None, monitor=
                 if view == "hosts":
                     self._asset("agent-hosts.html", "text/html; charset=utf-8")
                     return
+                if view == "scopes":
+                    self._asset("agent-scopes.html", "text/html; charset=utf-8")
+                    return
+                if view == "topology":
+                    self._asset("topology.html", "text/html; charset=utf-8")
+                    return
+                if view == "events":
+                    self._asset("agent-events.html", "text/html; charset=utf-8")
+                    return
+                if view == "configuration":
+                    self._asset("agent-config.html", "text/html; charset=utf-8")
+                    return
                 self._asset("agent.html", "text/html; charset=utf-8")
                 return
-            assets = {"/": ("index.html", "text/html; charset=utf-8"), "/index.html": ("index.html", "text/html; charset=utf-8"), "/agents": ("agents.html", "text/html; charset=utf-8"), "/settings": ("settings.html", "text/html; charset=utf-8"), "/topology": ("topology.html", "text/html; charset=utf-8"), "/agents.js": ("agents.js", "text/javascript; charset=utf-8"), "/overview.js": ("overview.js", "text/javascript; charset=utf-8"), "/agent-context.js": ("agent-context.js", "text/javascript; charset=utf-8"), "/agent-shell.js": ("agent-shell.js", "text/javascript; charset=utf-8"), "/agent-scopes.js": ("agent-scopes.js", "text/javascript; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"), "/settings.js": ("settings.js", "text/javascript; charset=utf-8"), "/topology.js": ("topology.js", "text/javascript; charset=utf-8"), "/topology-page.js": ("topology-page.js", "text/javascript; charset=utf-8"), "/query-engine.js": ("query-engine.js", "text/javascript; charset=utf-8"), "/styles.css": ("styles.css", "text/css; charset=utf-8")}
+            if path == "/topology":
+                target = "/agents/local/topology"
+                if query.get("scope_id", [None])[-1]:
+                    target += "?scope_id=" + urllib.parse.quote(query["scope_id"][-1], safe="")
+                self.send_response(302)
+                self.send_header("Location", target)
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                return
+            assets = {"/": ("index.html", "text/html; charset=utf-8"), "/index.html": ("index.html", "text/html; charset=utf-8"), "/agents": ("agents.html", "text/html; charset=utf-8"), "/settings": ("settings.html", "text/html; charset=utf-8"), "/agents.js": ("agents.js", "text/javascript; charset=utf-8"), "/overview.js": ("overview.js", "text/javascript; charset=utf-8"), "/agent-context.js": ("agent-context.js", "text/javascript; charset=utf-8"), "/agent-shell.js": ("agent-shell.js", "text/javascript; charset=utf-8"), "/agent-scopes.js": ("agent-scopes.js", "text/javascript; charset=utf-8"), "/agent-events.js": ("agent-events.js", "text/javascript; charset=utf-8"), "/agent-config.js": ("agent-config.js", "text/javascript; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"), "/settings.js": ("settings.js", "text/javascript; charset=utf-8"), "/topology.js": ("topology.js", "text/javascript; charset=utf-8"), "/topology-page.js": ("topology-page.js", "text/javascript; charset=utf-8"), "/query-engine.js": ("query-engine.js", "text/javascript; charset=utf-8"), "/styles.css": ("styles.css", "text/css; charset=utf-8")}
             if path in assets:
                 self._asset(*assets[path])
                 return

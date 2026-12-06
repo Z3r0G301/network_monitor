@@ -110,7 +110,7 @@ test('agent method controls are addressable by the form reader',()=>{
 
 test('agent directory renders only catalog records and links the local record to its context',()=>{
   const directory=fs.readFileSync(path.join(__dirname,'../static/agents.js'),'utf8');
-  const sandbox=vm.createContext({});
+  const sandbox=vm.createContext({formatAgentTimestamp:()=> 'hora local'});
   vm.runInContext(directory.slice(0,directory.indexOf('\ninitializeAgentDirectory();')),sandbox);
   const cards=sandbox.renderAgentCards([{agent_id:'local',display_name:'Este servidor',kind:'local',health:'UP',scope_count:2,enabled_scope_count:1}]);
   assert.match(cards,/href="\/agents\/local"/);
@@ -128,9 +128,32 @@ test('agent navigation keeps the selected agent and scope on every destination',
   vm.runInContext(shell.slice(0,shell.indexOf('\ninitializeAgentShell();')),sandbox);
   const links=sandbox.buildAgentNavigation('local','hosts','scope-7');
   for(const view of ['overview','hosts','scopes','topology','events','configuration']) {
-    assert.match(links,new RegExp(`/agents/local/${view === 'overview' ? '' : view}[^\"]*scope_id=scope-7`));
+    const path=view === 'overview' ? '/agents/local' : `/agents/local/${view}`;
+    assert.ok(links.includes(`${path}?scope_id=scope-7`));
   }
   assert.equal(sandbox.escapeAgentShellText('<script>'),'&lt;script&gt;');
+});
+
+test('agent summary keeps each scope contextual and labels recent activity',()=>{
+  const shell=fs.readFileSync(path.join(__dirname,'../static/agent-shell.js'),'utf8');
+  const sandbox=vm.createContext({formatAgentTimestamp:()=> 'hora local'});
+  vm.runInContext(shell.slice(0,shell.indexOf('\ninitializeAgentShell();')),sandbox);
+  const html=sandbox.renderAgentSummary('local',[{id:'a',name:'Casa',cidr:'192.0.2.0/24',mode:'l2',methods:['icmp'],enabled:true},{id:'b',name:'Lab',cidr:'198.51.100.0/24',mode:'l3',methods:['tcp'],enabled:false}],[{scope_id:'b',scope_name:'Lab',description:'Switch',timestamp_iso:'2026-12-06T10:00:00Z'}]);
+  assert.match(html,/\/agents\/local\/hosts\?scope_id=a/);
+  assert.match(html,/\/agents\/local\/hosts\?scope_id=b/);
+  assert.match(html,/\/agents\/local\/events\?scope_id=b/);
+  assert.match(html,/Lab/);
+  assert.match(html,/hora local/);
+});
+
+test('agent event view renders scope attribution and uses shared time-zone formatting',()=>{
+  const source=fs.readFileSync(path.join(__dirname,'../static/agent-events.js'),'utf8');
+  const sandbox=vm.createContext({formatAgentTimestamp:()=> 'hora local'});
+  vm.runInContext(source.slice(0,source.indexOf('\nasync function refreshAgentEvents')),sandbox);
+  const html=sandbox.renderAgentEvents([{description:'Lámpara',ip:'192.0.2.4',scope_name:'Casa',old_status:'UP',new_status:'DOWN',timestamp_iso:'2026-12-06T10:00:00Z'}]);
+  assert.match(html,/Casa/);
+  assert.match(html,/UP → DOWN/);
+  assert.match(html,/hora local/);
 });
 
 test('scope preference keys are isolated per agent and explicit URL choice wins',()=>{

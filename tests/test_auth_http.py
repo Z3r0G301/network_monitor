@@ -131,6 +131,30 @@ class AuthHTTPTests(unittest.TestCase):
         self.assertEqual([event["scope_name"] for event in payload["activity"]], ["Second LAN", "Routed"])
         self.assertNotIn("hosts", payload)
 
+    def test_agent_events_are_scope_attributed_and_reject_foreign_scope(self):
+        self.store.scoped_activity.return_value = [{"agent_id":"local","scope_id":self.scope.id,"scope_name":"Routed","ip":"198.51.100.2"}]
+        status, _, body = self.request("GET", f"/api/agents/local/events?scope_id={self.scope.id}")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["events"][0]["scope_name"], "Routed")
+        self.store.scoped_activity.assert_called_with(agent_id="local", scope_id=self.scope.id, limit=200)
+        self.assertEqual(self.request("GET", "/api/agents/local/events?scope_id=foreign")[0], 404)
+        self.assertEqual(self.store.scoped_activity.call_count, 1)
+
+    def test_agent_owned_pages_and_legacy_topology_redirect(self):
+        for path, marker in [
+            ("/agents/local/scopes", b"scope-form"),
+            ("/agents/local/topology", b"topology-canvas"),
+            ("/agents/local/events", b"agent-events"),
+            ("/agents/local/configuration", b"agent-config-card"),
+        ]:
+            with self.subTest(path=path):
+                status, _, body = self.request("GET", path)
+                self.assertEqual(status, 200)
+                self.assertIn(marker, body)
+        status, headers, _ = self.request("GET", f"/topology?scope_id={self.scope.id}")
+        self.assertEqual(status, 302)
+        self.assertEqual(headers["Location"], f"/agents/local/topology?scope_id={self.scope.id}")
+
     def test_agent_api_lists_local_scopes_and_rejects_unknown_agents(self):
         self.store.active_hosts.return_value = []
         self.store.events.return_value = []

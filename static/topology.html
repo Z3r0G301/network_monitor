@@ -6,14 +6,15 @@
 </head>
 <body><main>
   <header class="topbar">
-    <div class="brand"><div class="eyebrow">SOC · DISCOVERY CONSOLE</div><h1>Topología</h1><div class="subtitle">Vista de observación del agente</div></div>
-    <nav class="topnav" aria-label="Navegación principal"><a href="/">Monitor</a><a href="/topology" class="active">Topología</a><a href="/agents">Agentes</a><a href="/settings">Configuración</a></nav>
+    <div class="brand"><div class="eyebrow">SOC · DISCOVERY CONSOLE</div><h1 id="agent-title">Topología</h1><div id="agent-subtitle" class="subtitle">Vista del agente y scope seleccionados</div></div>
+    <nav class="topnav" aria-label="Navegación principal"><a href="/">Monitor</a><a class="active" href="/agents">Agentes</a><a href="/settings">Configuración</a></nav>
   </header>
+  <nav id="agent-context-nav" class="agent-context-nav" aria-label="Secciones del agente"></nav>
   <section class="topology-panel" aria-label="Topología de observación">
     <div class="section-heading"><div><div class="eyebrow">ALCANCE DEL AGENTE</div><h2>Topología de observación</h2></div><div class="topology-controls"><label class="scope-select">Scope <select id="topology-scope-select" aria-label="Scope de topología"></select></label><label class="topology-toggle"><input id="topology-show-unobserved" type="checkbox"><span>Mostrar direcciones no observadas</span></label><span class="muted" data-topology-status>Iniciando…</span></div></div>
     <div id="topology-canvas" class="topology-canvas"></div>
     <ul id="topology-activity" class="topology-activity" aria-live="polite" aria-label="Sondas recientes"></ul>
     <div class="topology-legend" aria-label="Leyenda del radar"><span><i class="legend-line base"></i>Camino lógico</span><span><i class="legend-pulse icmp"></i>ICMP en tránsito</span><span><i class="legend-pulse arp"></i>ARP en tránsito</span><span><i class="legend-pulse tcp"></i>TCP conocido</span><span><i class="legend-pulse tcp discovery"></i>TCP discovery · puerto</span><span><i class="legend-pulse waiting"></i>Esperando resultado</span><span><i class="legend-node unknown"></i>Destino temporal</span><span><i class="legend-node down"></i>Agente sin heartbeat</span></div>
   </section>
-</main><script src="/topology.js"></script><script src="/topology-page.js"></script></body>
+</main><script src="/agent-context.js"></script><script src="/agent-shell.js"></script><script src="/topology.js"></script><script src="/topology-page.js"></script></body>
 </html>

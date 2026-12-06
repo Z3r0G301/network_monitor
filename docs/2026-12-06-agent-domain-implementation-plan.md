@@ -103,11 +103,11 @@
 - `/agents/{agent_id}/configuration` shows agent identity, health, capability/revision diagnostics; server-global TLS/auth/retention stay in `/settings` and scope probe profiles stay in Scopes.
 - Legacy `/topology` redirects to `/agents/local/topology`; `/settings` remains global.
 
-- [ ] Add tests for config/list view ownership, topology state/SSE agent context, event attribution and compatibility redirect.
-- [ ] Move the existing scope form into the local agent's Scopes view without changing its API security and explicit activation semantics.
-- [ ] Add Events and Configuration views using allowlisted agent endpoints.
-- [ ] Update topology client to retain agent id and use scope preference scoped by agent.
-- [ ] Run focused tests and commit.
+- [x] Add tests for config/list view ownership, topology state/SSE agent context, event attribution and compatibility redirect.
+- [x] Move the existing scope form into the local agent's Scopes view without changing its API security and explicit activation semantics.
+- [x] Add Events and Configuration views using allowlisted agent endpoints.
+- [x] Update topology client to retain agent id and use scope preference scoped by agent.
+- [x] Run focused tests and commit.
 
 ### Task 6: Documentation, full verification and independent review
 

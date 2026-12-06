@@ -9,10 +9,11 @@
 <body>
 <main class="settings-page agents-page">
   <header class="topbar">
-    <div class="brand"><div class="eyebrow">SOC · DISCOVERY CONSOLE</div><h1>Agentes</h1><div class="subtitle">Equipos que ejecutan sondeos y las redes que tienen asignadas</div></div>
-    <nav class="topnav" aria-label="Navegación principal"><a href="/">Monitor</a><a href="/topology">Topología</a><a class="active" href="/agents">Agentes</a><a href="/settings">Configuración</a></nav>
+    <div class="brand"><div class="eyebrow">SOC · DISCOVERY CONSOLE</div><h1 id="agent-title">Scopes</h1><div class="subtitle">Rangos de red, métodos y perfiles administrados por este agente</div></div>
+    <nav class="topnav" aria-label="Navegación principal"><a href="/">Monitor</a><a class="active" href="/agents">Agentes</a><a href="/settings">Configuración</a></nav>
   </header>
 
+  <nav id="agent-context-nav" class="agent-context-nav" aria-label="Secciones del agente"></nav>
   <section class="settings-panel auth-panel" aria-labelledby="auth-title">
     <div class="settings-heading"><div><div class="eyebrow">ADMINISTRACIÓN</div><h2 id="auth-title">Sesión administrativa</h2></div><span id="auth-state" class="muted">Comprobando…</span></div>
     <form id="login-form" class="login-form" hidden><input id="login-user" autocomplete="username" placeholder="Usuario" aria-label="Usuario administrativo" maxlength="64" required><input id="login-password" type="password" autocomplete="current-password" placeholder="Contraseña" aria-label="Contraseña administrativa" maxlength="1024" required><button id="login-submit" type="submit">Iniciar sesión</button></form>
@@ -65,6 +66,8 @@
   </section>
   <p id="agents-status" class="muted" role="status" aria-live="polite">Cargando configuración…</p>
 </main>
+<script src="/agent-context.js" defer></script>
+<script src="/agent-shell.js" defer></script>
 <script src="/agent-scopes.js" defer></script>
 </body>
 </html>
