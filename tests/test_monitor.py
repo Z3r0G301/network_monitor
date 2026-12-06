@@ -1,16 +1,19 @@
 import tempfile
 import threading
+import time
 import unittest
 import json
 import subprocess
+from uuid import uuid4
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 from monitor import HostStore, MonitorService, arping_host, make_handler, tcp_connect_host
 from backend.admin import AdminStore
-from backend.config import MonitorConfig
-from backend.scheduler import ProbeJob, PrioritizedProbeScheduler
+from backend.config import MonitorConfig, RuntimeConfig
+from backend.scopes import ScopeSpec
+from backend.scheduler import MultiScopeScheduler, ProbeJob, PrioritizedProbeScheduler
 
 
 class HostStoreTests(unittest.TestCase):
@@ -631,6 +634,61 @@ process.stdout.write(JSON.stringify(queries.map(query => ({query, matches:q.matc
 
     def test_arping_parser_is_available(self):
         self.assertTrue(callable(arping_host))
+
+
+class MultiScopeSchedulerTests(unittest.TestCase):
+    """L3 TCP discovery must not depend on a local-layer presence signal."""
+
+    def _scope(self, mode, cidr, slug):
+        return ScopeSpec.from_mapping({
+            "id": str(uuid4()), "slug": slug, "name": slug, "cidr": cidr,
+            "mode": mode, "collector_id": "local", "interface": "eth0" if mode == "l2" else None,
+            "methods": ["icmp", "arp", "tcp"] if mode == "l2" else ["icmp", "tcp"], "enabled": True,
+            "probe_profile": {"interval_seconds": 5, "timeout_seconds": 1, "retry_delays_seconds": [1, 2],
+                              "max_in_flight": 4, "discovery_rate_per_second": 10,
+                              "max_candidates": 16, "tcp_ports": [443]},
+        })
+
+    def test_l3_tcp_discovery_runs_without_presence_and_with_one_slot(self):
+        l3 = self._scope("l3", "198.51.100.0/30", "l3")
+        scheduler = MultiScopeScheduler(RuntimeConfig(7, (l3,), 4, 900))
+        jobs = scheduler.plan(0, {l3.id: {"retries": [], "known_checks": []}}, available_slots=1)
+        self.assertEqual([(job.scope_id, job.method, job.reason) for job in jobs], [(l3.id, "tcp", "discovery")])
+        self.assertEqual(jobs[0].config_revision, 7)
+
+    def test_retry_preempts_discovery_in_another_scope(self):
+        l2 = self._scope("l2", "192.0.2.0/30", "l2")
+        l3 = self._scope("l3", "198.51.100.0/30", "l3")
+        scheduler = MultiScopeScheduler(RuntimeConfig(8, (l2, l3), 4, 900))
+        retries = [{"host_id": "host-a", "ip": "192.0.2.1", "method": "icmp", "target": "192.0.2.1",
+                    "assignment_version": 1, "last_failure": 0, "fail_count": 1}]
+        jobs = scheduler.plan(5, {l2.id: {"retries": retries, "known_checks": []}, l3.id: {"retries": [], "known_checks": []}}, 2)
+        self.assertEqual(jobs[0].reason, "retry")
+        self.assertEqual(jobs[0].scope_id, l2.id)
+
+    def test_tcp_discovery_respects_scope_rate_and_in_flight_limit(self):
+        l3 = self._scope("l3", "198.51.100.0/30", "l3")
+        scheduler = MultiScopeScheduler(RuntimeConfig(7, (l3,), 4, 900))
+        snapshot = {l3.id: {"retries": [], "known_checks": [], "in_flight": 0}}
+        self.assertEqual(len(scheduler.plan(0, snapshot, 1)), 1)
+        self.assertEqual(scheduler.plan(0.05, snapshot, 1), [])
+        self.assertEqual(scheduler.plan(1, {l3.id: {"retries": [], "known_checks": [], "in_flight": 4}}, 1), [])
+
+    def test_service_dispatches_scoped_jobs_without_waiting_for_a_slow_probe(self):
+        l3 = self._scope("l3", "198.51.100.0/30", "l3")
+        service = MonitorService(object(), MonitorConfig(workers=1))
+        service.apply_runtime(RuntimeConfig(7, (l3,), 1, 900))
+        gate = threading.Event()
+        first = service.dispatch_scoped({l3.id: {"retries": [], "known_checks": []}}, lambda job: gate.wait(0.2), now=0)
+        self.assertEqual(len(first), 1)
+        started = time.monotonic()
+        second = service.dispatch_scoped({l3.id: {"retries": [], "known_checks": []}}, lambda job: None, now=1)
+        self.assertLess(time.monotonic() - started, 0.05)
+        self.assertEqual(second, [])
+        gate.set()
+        time.sleep(0.01)
+        self.assertEqual(len(service.dispatch_scoped({l3.id: {"retries": [], "known_checks": []}}, lambda job: None, now=2)), 1)
+        service.stop()
 
 
 if __name__ == "__main__":

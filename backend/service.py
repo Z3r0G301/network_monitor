@@ -6,7 +6,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from .probes import arping_host, lookup_mac, ping_host, tcp_connect_host
-from .scheduler import PrioritizedProbeScheduler
+from .scheduler import MultiScopeScheduler, PrioritizedProbeScheduler
 from .store import utc_iso
 
 
@@ -28,6 +28,48 @@ class MonitorService:
         self._probe_records = {}
         self._probe_condition = threading.Condition(self._status_lock)
         self.scheduler = PrioritizedProbeScheduler(config)
+        self._runtime_config = None
+        self._scoped_scheduler = None
+        self._scoped_executor = None
+        self._scoped_futures = {}
+
+    def apply_runtime(self, runtime_config):
+        """Installs a typed runtime and a persistent bounded scoped executor."""
+        with self._status_lock:
+            previous = self._scoped_executor
+            self._runtime_config = runtime_config
+            self._scoped_scheduler = MultiScopeScheduler(runtime_config)
+            self._scoped_executor = ThreadPoolExecutor(max_workers=runtime_config.global_workers)
+            self._scoped_futures = {}
+        if previous:
+            previous.shutdown(wait=False, cancel_futures=True)
+
+    def dispatch_scoped(self, snapshot, runner, now=None):
+        """Submits due scoped jobs without waiting for slow in-flight probes."""
+        now = time.time() if now is None else float(now)
+        with self._status_lock:
+            if not self._runtime_config or not self._scoped_scheduler or not self._scoped_executor:
+                return []
+            for future in tuple(self._scoped_futures):
+                if not future.done():
+                    continue
+                try:
+                    future.result()
+                except Exception as error:
+                    self._last_error = type(error).__name__
+                self._scoped_futures.pop(future, None)
+            scoped_snapshot = {scope_id: dict(values) for scope_id, values in snapshot.items()}
+            for job in self._scoped_futures.values():
+                values = scoped_snapshot.setdefault(job.scope_id, {})
+                values["in_flight"] = int(values.get("in_flight", 0)) + 1
+            available = self._runtime_config.global_workers - len(self._scoped_futures)
+            if available <= 0:
+                return []
+            jobs = self._scoped_scheduler.plan(now, scoped_snapshot, available)
+            for job in jobs:
+                future = self._scoped_executor.submit(runner, job)
+                self._scoped_futures[future] = job
+            return jobs
 
     def run_once(self):
         """Ejecuta un ciclo y registra un heartbeat al completarlo."""
@@ -198,4 +240,8 @@ class MonitorService:
     def stop(self):
         """Solicita el cierre ordenado del ciclo."""
         self._stop.set()
+        with self._status_lock:
+            executor, self._scoped_executor = self._scoped_executor, None
+        if executor:
+            executor.shutdown(wait=False, cancel_futures=True)
 

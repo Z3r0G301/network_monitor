@@ -2,6 +2,7 @@
 
 from collections import deque
 from dataclasses import dataclass
+import ipaddress
 
 
 @dataclass(frozen=True)
@@ -17,6 +18,95 @@ class ProbeJob:
     def key(self):
         """Identidad que impide dos sondas iguales en una misma pasada."""
         return (self.ip, self.method, self.target)
+
+
+@dataclass(frozen=True)
+class ScopedProbeJob:
+    """One versioned probe that cannot outlive its scope assignment."""
+
+    scope_id: str
+    collector_id: str
+    host_id: str | None
+    ip: str
+    method: str
+    target: str
+    reason: str
+    config_revision: int
+    assignment_version: int | None
+    sequence: int
+
+
+class MultiScopeScheduler:
+    """Fair, lazy planning for typed scopes while legacy scheduling remains live."""
+
+    def __init__(self, config):
+        self.config = config
+        self._cursor = {}
+        self._last_discovery = {}
+        self._sequence = 0
+
+    def _job(self, scope, row, method, target, reason):
+        self._sequence += 1
+        return ScopedProbeJob(scope.id, scope.collector_id, row.get("host_id") if row else None,
+                               row["ip"] if row else target[0], method,
+                               str(target if row else target[1]), reason,
+                               self.config.revision, row.get("assignment_version") if row else None,
+                               self._sequence)
+
+    @staticmethod
+    def _address_count(scope):
+        return scope.network.num_addresses if scope.network.prefixlen >= 31 else scope.network.num_addresses - 2
+
+    @staticmethod
+    def _address_at(scope, index):
+        start = int(scope.network.network_address) if scope.network.prefixlen >= 31 else int(scope.network.network_address) + 1
+        return str(ipaddress.ip_address(start + index))
+
+    def _next_tcp_discovery(self, scope):
+        ports = scope.profile.tcp_ports
+        address_count = self._address_count(scope)
+        if not address_count or not ports:
+            return None
+        key = (scope.id, "tcp")
+        index = self._cursor.get(key, 0) % (address_count * len(ports))
+        self._cursor[key] = index + 1
+        return self._address_at(scope, index // len(ports)), str(ports[index % len(ports)])
+
+    def plan(self, now, snapshot, available_slots):
+        """Returns retries first, then one bounded discovery candidate per scope."""
+        selected = []
+        retries = []
+        scopes = {scope.id: scope for scope in self.config.scopes if scope.enabled}
+        for scope_id, values in snapshot.items():
+            scope = scopes.get(scope_id)
+            if not scope:
+                continue
+            for row in values.get("retries", ()):
+                retries.append((row.get("last_failure") or 0, scope, row))
+        for _, scope, row in sorted(retries, key=lambda item: (item[0], item[1].id)):
+            if len(selected) >= available_slots:
+                return selected
+            selected.append(self._job(scope, row, row["method"], row["target"], "retry"))
+        for scope in self.config.scopes:
+            if len(selected) >= available_slots:
+                break
+            values = snapshot.get(scope.id, {})
+            if (not scope.enabled or "tcp" not in scope.methods
+                    or int(values.get("in_flight", 0)) >= scope.profile.max_in_flight):
+                continue
+            last = self._last_discovery.get(scope.id)
+            if last is not None and now - last < 1 / scope.profile.discovery_rate_per_second:
+                continue
+            candidate = self._next_tcp_discovery(scope)
+            if candidate:
+                selected.append(self._job(scope, None, "tcp", candidate, "discovery"))
+                self._last_discovery[scope.id] = now
+        return selected
+
+    def coverage_seconds(self, scope):
+        """Estimates one TCP discovery lap without materializing IP × port pairs."""
+        candidates = self._address_count(scope) * len(scope.profile.tcp_ports)
+        return candidates / scope.profile.discovery_rate_per_second
 
 
 class PrioritizedProbeScheduler:
