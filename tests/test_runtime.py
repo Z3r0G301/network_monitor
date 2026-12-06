@@ -293,4 +293,3 @@ class ScopedStoreTests(unittest.TestCase):
             route = route_for_destination("192.0.2.10")
         self.assertEqual(route.device, "eth0")
         self.assertFalse(route.direct)
-

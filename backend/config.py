@@ -19,6 +19,8 @@ class RuntimeConfig:
         self.scopes = validate_scope_set(scopes)
         if not self.scopes:
             raise ValueError("at least one scope is required")
+        if any(scope.collector_id != "local" for scope in self.scopes):
+            raise ValueError("this server supports only the local collector")
         self.global_workers = global_workers
         self.retention_seconds = retention_seconds
 

@@ -83,3 +83,7 @@ class ScopeValidationTests(unittest.TestCase):
         self.assertEqual(snapshot["scopes"][0]["cidr"], "198.51.100.0/30")
         self.assertNotIn("secret", repr(snapshot).lower())
 
+    def test_runtime_rejects_collectors_not_supported_by_the_local_server(self):
+        remote = ScopeSpec.from_mapping(scope(collector_id="agent-west"))
+        with self.assertRaises(ValueError):
+            RuntimeConfig(revision=7, scopes=(remote,), global_workers=12, retention_seconds=900)
