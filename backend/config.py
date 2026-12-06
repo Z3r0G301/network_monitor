@@ -2,6 +2,33 @@
 
 import ipaddress
 
+from .scopes import ScopeSpec, validate_scope_set
+
+
+class RuntimeConfig:
+    """Configuration revision containing every scope active in one collector."""
+
+    def __init__(self, revision, scopes, global_workers, retention_seconds):
+        if not isinstance(revision, int) or revision < 1:
+            raise ValueError("revision must be positive")
+        if not isinstance(global_workers, int) or global_workers < 1:
+            raise ValueError("global_workers must be positive")
+        if not isinstance(retention_seconds, (int, float)) or retention_seconds <= 0:
+            raise ValueError("retention_seconds must be positive")
+        self.revision = revision
+        self.scopes = validate_scope_set(scopes)
+        self.global_workers = global_workers
+        self.retention_seconds = retention_seconds
+
+    def public_snapshot(self):
+        """Returns the effective revision without operational secrets."""
+        return {
+            "revision": self.revision,
+            "global_workers": self.global_workers,
+            "retention_seconds": self.retention_seconds,
+            "scopes": [scope.public_dict() for scope in self.scopes],
+        }
+
 
 class MonitorConfig:
     """Agrupa los parámetros de polling, red, ARP y persistencia."""

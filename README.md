@@ -53,3 +53,11 @@ node --test tests/test_queries.js tests/test_settings.js tests/test_auth_ui.js t
 Las bases SQLite, resultados de descubrimiento, inventarios, bitácoras,
 certificados, archivos `.env` y registros se excluyen mediante `.gitignore`.
 No los añada al control de versiones ni los publique.
+
+## Contribución segura
+
+Lea [`agents.md`](agents.md) antes de cambiar el proyecto. En particular, un
+segmento de red se considera autorizado solo cuando una persona operadora lo
+configura y habilita explícitamente; una ruta, vecino o dirección observados no
+autorizan un nuevo sondeo. Las funciones que actualizan la interfaz en vivo
+deben preservar foco, borradores y estado de interacción del navegador.
