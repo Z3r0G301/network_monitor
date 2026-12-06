@@ -28,6 +28,11 @@ class RuntimeCoordinator:
             return {"applied_revision": self._config.revision, "generation": self._generation,
                     "scopes": [scope.public_dict() for scope in self._config.scopes]}
 
+    def config(self):
+        """Returns the immutable runtime used to validate dispatched jobs."""
+        with self._lock:
+            return self._config
+
     def apply(self, revision, config):
         """Reconciles operational scopes before making a revision visible."""
         with self._lock:

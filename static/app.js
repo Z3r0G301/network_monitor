@@ -25,8 +25,13 @@ const state = {
   lastValidQuery: {query:'', ast:null},
   editingDescriptions: new Set(),
   settings: {timeZone:'UTC'},
-  showDetails: localStorage.getItem('soc-monitor-show-details') === 'true'
+  showDetails: localStorage.getItem('soc-monitor-show-details') === 'true',
+  selectedScopeId: localStorage.getItem('soc-monitor-selected-scope') || null,
+  refreshGeneration: 0,
+  refreshController: null,
 };
+
+const hostKey = host => host.host_id || host.identity_key;
 
 /** Convierte segundos a una etiqueta corta legible. */
 const elapsed = seconds => {
@@ -252,7 +257,7 @@ function eventMarkup(event) {
 /** Crea una tarjeta una sola vez; las actualizaciones posteriores la reutilizan. */
 function createCard(host) {
   const card = document.createElement('article');
-  card.dataset.identity = host.identity_key;
+  card.dataset.identity = hostKey(host);
   card.innerHTML = '<div class="host-top"><div><div class="primary-label"></div><div class="network-identity"></div></div><span class="badge"></span></div><div class="method-rows"></div><div class="details"><span>Descripción: <b data-field="description"></b></span><span>Última actividad: <b data-field="activity"></b></span></div><div class="description-controls"><div class="description-edit"><button type="button">Editar descripción</button></div><form class="description-editor"><input maxlength="200" placeholder="Descripción del host" aria-label="Descripción del host"><button type="submit">Guardar</button></form></div><details><summary></summary><div class="history"></div></details>';
   card.querySelector('.description-editor').addEventListener('submit', saveDescription);
   const message = document.createElement('span');
@@ -300,10 +305,10 @@ function updateCard(card, host, now) {
   card.querySelector('[data-field="activity"]').textContent = `${elapsed(now - host.last_activity)} atrás`;
   updateDescriptionEditor(card, Boolean(host.description));
   const input = card.querySelector('input');
-  const draft = state.drafts.get(host.identity_key);
+  const draft = state.drafts.get(hostKey(host));
   if (document.activeElement !== input) input.value = draft ?? host.description ?? '';
   card.querySelector('summary').textContent = `Historial de este host (${(host.events || []).length})`;
-  card.querySelector('details').open = state.showDetails || state.expanded.get(host.identity_key) === true;
+  card.querySelector('details').open = state.showDetails || state.expanded.get(hostKey(host)) === true;
   card.querySelector('.history').innerHTML = (host.events || []).map(eventMarkup).join('') || '<div class="muted">Sin eventos</div>';
 }
 
@@ -396,11 +401,12 @@ function render() {
     return;
   }
   root.querySelector('.empty')?.remove();
-  const visible = new Set(hosts.map(host => host.identity_key));
+  const visible = new Set(hosts.map(hostKey));
   state.cards.forEach((card, identity) => { if (!visible.has(identity)) { card.remove(); state.cards.delete(identity); } });
   const orderedCards = hosts.map(host => {
-    let card = state.cards.get(host.identity_key);
-    if (!card) { card = createCard(host); state.cards.set(host.identity_key, card); }
+    const identity = hostKey(host);
+    let card = state.cards.get(identity);
+    if (!card) { card = createCard(host); state.cards.set(identity, card); }
     updateCard(card, host, now);
     return card;
   });
@@ -452,13 +458,30 @@ async function saveDescription(event) {
 
 /** Obtiene el snapshot backend y dispara una reconciliación de la vista. */
 async function refresh() {
+  const generation = ++state.refreshGeneration;
+  state.refreshController?.abort();
+  const controller = state.refreshController = new AbortController();
   try {
-    const response = await fetch('/api/state', {cache:'no-store'});
+    const query = state.selectedScopeId ? `?scope_id=${encodeURIComponent(state.selectedScopeId)}` : '';
+    const response = await fetch(`/api/state${query}`, {cache:'no-store', signal:controller.signal});
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    state.payload = await response.json();
+    const payload = await response.json();
+    if (generation !== state.refreshGeneration) return;
+    state.payload = payload;
+    state.selectedScopeId = payload.selected_scope_id || state.selectedScopeId;
+    if (state.selectedScopeId) localStorage.setItem('soc-monitor-selected-scope', state.selectedScopeId);
+    const selector = document.querySelector('#scope-select');
+    if (selector && Array.isArray(payload.scopes)) {
+      selector.replaceChildren(...payload.scopes.map(scope => {
+        const option = document.createElement('option'); option.value = scope.id;
+        option.textContent = `${scope.name} · ${scope.cidr}`; return option;
+      }));
+      selector.value = state.selectedScopeId || '';
+    }
     state.fetchedAt = Date.now() / 1000;
     render();
   } catch (error) {
+    if (error.name === 'AbortError' || generation !== state.refreshGeneration) return;
     document.querySelector('#hosts').innerHTML = `<div class="empty">No se puede conectar con el monitor: ${esc(error.message)}</div>`;
   }
 }
@@ -546,6 +569,10 @@ document.querySelector('#search-input').addEventListener('beforeinput', event =>
   if (event.inputType === 'deleteContentBackward') reverseCompletion(event);
 });
 document.querySelector('#search-form').addEventListener('submit', event => event.preventDefault());
+document.querySelector('#scope-select')?.addEventListener('change', event => {
+  state.selectedScopeId = event.currentTarget.value || null;
+  refresh();
+});
 document.querySelector('#clear-search').addEventListener('click', () => { const input = document.querySelector('#search-input'); resetQueryCompletion(); input.value = ''; state.query = ''; input.focus({preventScroll:true}); render(); });
 document.querySelector('#ipam-grid').addEventListener('click', event => {
   const cell = event.target.closest('.ipam-cell');
@@ -558,7 +585,7 @@ document.querySelector('#ipam-grid').addEventListener('click', event => {
   input.setSelectionRange(input.value.length, input.value.length);
   state.query = input.value;
   render();
-  const card = state.cards.get(host.identity_key);
+  const card = state.cards.get(hostKey(host));
   if (!card) return;
   card.classList.add('ipam-focus');
   card.scrollIntoView({behavior:'smooth', block:'center'});

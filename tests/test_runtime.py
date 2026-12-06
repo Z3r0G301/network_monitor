@@ -188,6 +188,32 @@ class ScopedStoreTests(unittest.TestCase):
         self.assertEqual((first["status"], second["status"], third["status"]), ("RETRYING", "RETRYING", "DOWN"))
         self.assertEqual(self.store.active_hosts(self.l3.id)[0]["last_activity"], 103)
 
+    def test_scoped_scheduler_snapshot_includes_known_checks_and_retries(self):
+        self.store.record_observation(self.l3, "198.51.100.6", "tcp", True, target="443", now=100)
+        self.store.record_observation(self.l3, "198.51.100.6", "tcp", False, target="443", now=101)
+
+        snapshot = self.store.scoped_scheduler_snapshot((self.l3,))
+
+        self.assertEqual(snapshot[self.l3.id]["known_checks"][0]["target"], "443")
+        self.assertEqual(snapshot[self.l3.id]["retries"][0]["method"], "tcp")
+
+    def test_runtime_dispatch_uses_the_applied_scope_and_coordinator(self):
+        admin = AdminStore(Path(self.tmp.name) / "dispatch-admin.sqlite3")
+        runtime = RuntimeConfig(2, (self.l3,), 1, 900)
+        coordinator = RuntimeCoordinator(self.store, admin, runtime)
+        service = MonitorService(self.store, MonitorConfig(workers=1))
+        service.apply_runtime(runtime)
+        calls = []
+        service.execute_scoped = lambda job, scope, accepted: calls.append((job.scope_id, scope.id, accepted))
+
+        jobs = service.dispatch_runtime(coordinator, now=0)
+        __import__("time").sleep(0.02)
+
+        self.assertEqual(jobs[0].scope_id, self.l3.id)
+        self.assertEqual(calls[0][0:2], (self.l3.id, self.l3.id))
+        self.assertIs(calls[0][2], coordinator)
+        service.stop(); admin.close()
+
     def test_reassigned_address_rejects_a_stale_scoped_job(self):
         admin = AdminStore(Path(self.tmp.name) / "assignment-admin.sqlite3")
         coordinator = RuntimeCoordinator(self.store, admin, RuntimeConfig(2, (self.l2, self.l3), 8, 900))

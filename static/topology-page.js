@@ -1,5 +1,6 @@
 const TOPOLOGY_SHOW_UNOBSERVED_KEY = 'soc-topology-show-unobserved';
-const topologyState = {payload:null, fetchedAt:0, probes:new Map(), seenEvents:new Set(), telemetryConnected:false, showUnobserved:false};
+const topologyState = {payload:null, fetchedAt:0, probes:new Map(), seenEvents:new Set(), telemetryConnected:false, showUnobserved:false, selectedScopeId:null, refreshGeneration:0, refreshController:null, stream:null, streamScopeId:null};
+try { topologyState.selectedScopeId = localStorage.getItem('soc-monitor-selected-scope') || null; } catch (_) {}
 let topologyAnimationFrame = null;
 
 /** Carga una preferencia visual local; nunca modifica el alcance del agente. */
@@ -20,6 +21,7 @@ function bindTopologyPreference() {
   });
 }
 function mergeProbe(event) {
+  if (topologyState.selectedScopeId && event.scope_id && event.scope_id !== topologyState.selectedScopeId) return;
   if (event.event_id != null) {
     if (topologyState.seenEvents.has(event.event_id)) return;
     topologyState.seenEvents.add(event.event_id);
@@ -46,11 +48,47 @@ function pruneProbes(now = Date.now() / 1000) {
     if (probe.received_finished_at != null && probe.expires_at != null && now >= Number(probe.expires_at)) topologyState.probes.delete(id);
   });
 }
+/** Opens one scoped SSE connection and closes the prior scope before swapping. */
+function connectProbeStream() {
+  if (typeof EventSource === 'undefined') return;
+  const scopeId = topologyState.selectedScopeId;
+  if (topologyState.stream && topologyState.streamScopeId === scopeId) return;
+  topologyState.stream?.close();
+  const query = scopeId ? `?scope_id=${encodeURIComponent(scopeId)}` : '';
+  const stream = topologyState.stream = new EventSource(`/api/probes/stream${query}`);
+  topologyState.streamScopeId = scopeId;
+  stream.onopen = () => {
+    if (topologyState.stream === stream) topologyState.telemetryConnected = true;
+  };
+  const onProbe = event => { try { mergeProbe(JSON.parse(event.data)); } catch (_) {} };
+  stream.addEventListener('probe_started', onProbe);
+  stream.addEventListener('probe_finished', onProbe);
+  stream.onmessage = onProbe;
+  stream.onerror = () => {
+    if (topologyState.stream === stream) topologyState.telemetryConnected = false;
+  };
+}
 async function refreshTopology() {
+  const generation = ++topologyState.refreshGeneration;
+  topologyState.refreshController?.abort();
+  const controller = topologyState.refreshController = new AbortController();
   try {
-    const response = await fetch('/api/state', {cache:'no-store'});
+    const query = topologyState.selectedScopeId ? `?scope_id=${encodeURIComponent(topologyState.selectedScopeId)}` : '';
+    const response = await fetch(`/api/state${query}`, {cache:'no-store', signal:controller.signal});
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    topologyState.payload = await response.json();
+    const payload = await response.json();
+    if (generation !== topologyState.refreshGeneration) return;
+    topologyState.payload = payload;
+    topologyState.selectedScopeId = topologyState.payload.selected_scope_id || null;
+    connectProbeStream();
+    const selector = document.querySelector('#topology-scope-select');
+    if (selector && Array.isArray(payload.scopes)) {
+      selector.replaceChildren(...payload.scopes.map(scope => {
+        const option = document.createElement('option'); option.value = scope.id;
+        option.textContent = `${scope.name} · ${scope.cidr}`; return option;
+      }));
+      selector.value = topologyState.selectedScopeId || '';
+    }
     (topologyState.payload.agent?.recent_probes || []).forEach(probe => {
       const key = probe.probe_id || `${probe.ip}:${probe.method}:${probe.target}`;
       mergeProbe({...probe, event_id:`snapshot:${key}:${probe.finished_at || probe.started_at}`});
@@ -58,8 +96,9 @@ async function refreshTopology() {
     topologyState.payload.agent = {...(topologyState.payload.agent || {}), connection:'UP', recent_probes:[...topologyState.probes.values()]};
     topologyState.fetchedAt = Date.now() / 1000;
     topologyState.telemetryConnected = true;
-  requestTopologyRender();
+    requestTopologyRender();
   } catch (error) {
+    if (error.name === 'AbortError' || generation !== topologyState.refreshGeneration) return;
     const status = document.querySelector('[data-topology-status]');
     topologyState.telemetryConnected = false;
     if (topologyState.payload) topologyState.payload.agent = {...(topologyState.payload.agent || {}), connection:'DOWN'};
@@ -96,14 +135,13 @@ function requestTopologyRender() {
 }
 loadTopologyPreference();
 bindTopologyPreference();
+document.querySelector('#topology-scope-select')?.addEventListener('change', event => {
+  topologyState.selectedScopeId = event.currentTarget.value || null;
+  try { localStorage.setItem('soc-monitor-selected-scope', topologyState.selectedScopeId || ''); } catch (_) {}
+  topologyState.probes.clear(); topologyState.seenEvents.clear();
+  connectProbeStream();
+  refreshTopology();
+});
 refreshTopology();
-if (typeof EventSource !== 'undefined') {
-  const stream = new EventSource('/api/probes/stream');
-  stream.onopen = () => { topologyState.telemetryConnected = true; };
-  const onProbe = event => { try { mergeProbe(JSON.parse(event.data)); } catch (_) {} };
-  stream.addEventListener('probe_started', onProbe);
-  stream.addEventListener('probe_finished', onProbe);
-  stream.onmessage = onProbe;
-  stream.onerror = () => { topologyState.telemetryConnected = false; };
-}
+connectProbeStream();
 setInterval(refreshTopology, 5000);

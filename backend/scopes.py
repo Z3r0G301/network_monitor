@@ -169,7 +169,7 @@ def bootstrap_scope_from_cli(args) -> ScopeSpec:
         "collector_id": "local",
         "interface": args.interface,
         "methods": ["icmp", "arp", "tcp"],
-        "enabled": True,
+        "enabled": not bool(getattr(args, "bootstrap_disabled", False)),
         "probe_profile": {
             "interval_seconds": getattr(args, "interval", 5),
             "timeout_seconds": getattr(args, "timeout", 1),

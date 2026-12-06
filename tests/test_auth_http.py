@@ -11,8 +11,11 @@ from unittest.mock import Mock
 
 from backend.admin import AdminStore
 from backend.auth import AuthManager
-from backend.config import MonitorConfig
-from backend.http import TLSHTTPServer, create_tls_context, make_handler
+from backend.config import MonitorConfig, RuntimeConfig
+from backend.http import TLSHTTPServer, create_tls_context, event_matches_scope, make_handler
+from backend.scopes import ScopeSpec
+from uuid import uuid4
+from types import SimpleNamespace
 
 
 class AuthHTTPTests(unittest.TestCase):
@@ -33,7 +36,12 @@ class AuthHTTPTests(unittest.TestCase):
         self.admin.create_admin("operator", "temporary-test-password")
         self.auth = AuthManager(self.admin, "https://127.0.0.1:8088")
         self.store = Mock(network="192.0.2.0/24")
-        self.server = TLSHTTPServer(("127.0.0.1", 0), make_handler(self.store, Path(__file__).parents[1] / "static", MonitorConfig(), self.admin, self.auth), create_tls_context(self.cert, self.key))
+        self.scope = ScopeSpec.from_mapping({"id":str(uuid4()),"slug":"routed","name":"Routed","cidr":"198.51.100.0/30","mode":"l3","collector_id":"local","interface":None,"methods":["icmp","tcp"],"enabled":True,"probe_profile":{"interval_seconds":5,"timeout_seconds":1,"retry_delays_seconds":[1,2],"max_in_flight":2,"discovery_rate_per_second":2,"max_candidates":4,"tcp_ports":[443]}})
+        self.runtime = RuntimeConfig(2, (self.scope,), 2, 900)
+        self.coordinator = Mock()
+        self.coordinator.config.return_value = self.runtime
+        self.coordinator.apply.return_value = SimpleNamespace(applied=True, code=None)
+        self.server = TLSHTTPServer(("127.0.0.1", 0), make_handler(self.store, Path(__file__).parents[1] / "static", self.runtime, self.admin, self.auth, coordinator=self.coordinator), create_tls_context(self.cert, self.key))
         self.origin = f"https://127.0.0.1:{self.server.server_port}"
         self.auth.origin = self.origin
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -85,10 +93,10 @@ class AuthHTTPTests(unittest.TestCase):
             with self.subTest(headers=list(headers)):
                 status, _, _=self.request("PUT",path,{"description":"draft"},{"Content-Type":"application/json",**headers})
                 self.assertEqual(status,expected)
-        self.store.set_description.assert_not_called()
+        self.store.set_scoped_description.assert_not_called()
         status, _, _=self.request("PUT",path,{"description":"draft"},{"Content-Type":"application/json","Cookie":cookie,"X-CSRF-Token":csrf,"Origin":self.origin})
         self.assertEqual(status,200)
-        self.store.set_description.assert_called_once_with("test","draft")
+        self.store.set_scoped_description.assert_called_once_with("test","draft")
 
     def test_put_fails_closed_when_auth_manager_is_absent(self):
         handler = make_handler(self.store, Path(__file__).parents[1] / "static")
@@ -96,7 +104,7 @@ class AuthHTTPTests(unittest.TestCase):
         self.server.RequestHandlerClass = handler
         try:
             self.assertEqual(self.request("PUT","/api/hosts/test/description",{"description":"draft"})[0],401)
-            self.store.set_description.assert_not_called()
+            self.store.set_scoped_description.assert_not_called()
         finally:
             self.server.RequestHandlerClass = original
 
@@ -114,7 +122,7 @@ class AuthHTTPTests(unittest.TestCase):
         self.assertEqual(self.request("PUT","/api/hosts/test/description",{"description":"draft"},headers)[0],401)
         self.admin.close()
         self.assertGreaterEqual(self.request("PUT","/api/hosts/test/description",{"description":"draft"},headers)[0],400)
-        self.store.set_description.assert_not_called()
+        self.store.set_scoped_description.assert_not_called()
 
     def test_login_body_lengths_wrong_host_and_nonascii_csrf_are_rejected(self):
         base={"Origin":self.origin,"Content-Type":"application/json","X-Requested-With":"SOC-Settings"}
@@ -123,7 +131,7 @@ class AuthHTTPTests(unittest.TestCase):
         self.assertEqual(self.request("POST","/api/auth/login",{},headers={**base,"Host":"evil.test"})[0],403)
         cookie,csrf,_=self.login()
         self.assertEqual(self.request("PUT","/api/hosts/test/description",{"description":"draft"},{"Origin":self.origin,"Content-Type":"application/json","Cookie":cookie,"X-CSRF-Token":"é"})[0],403)
-        self.store.set_description.assert_not_called()
+        self.store.set_scoped_description.assert_not_called()
 
     def test_second_login_rotates_session_and_mutation_audits_no_password(self):
         cookie,csrf,_=self.login()
@@ -131,4 +139,46 @@ class AuthHTTPTests(unittest.TestCase):
         self.assertEqual(status,200)
         self.assertNotEqual(headers["Set-Cookie"].split(";",1)[0],cookie)
         self.assertFalse(json.loads(self.request("GET","/api/auth/session",headers={"Cookie":cookie})[2])["authenticated"])
+
+    def test_state_selects_only_the_requested_known_scope(self):
+        self.store.active_hosts.return_value = [{"host_id":"asset-1","ip":"198.51.100.1"}]
+        self.store.events.return_value = [{"scope_id":self.scope.id,"observed_ip":"198.51.100.1"}]
+
+        status, _, body = self.request("GET", f"/api/state?scope_id={self.scope.id}")
+
+        self.assertEqual(status, 200)
+        payload = json.loads(body)
+        self.assertEqual(payload["selected_scope_id"], self.scope.id)
+        self.assertEqual(payload["hosts"], [{"host_id":"asset-1","ip":"198.51.100.1"}])
+        self.store.active_hosts.assert_called_once_with(self.scope.id)
+        self.assertEqual(self.request("GET", "/api/state?scope_id=unknown")[0], 404)
         self.assertNotIn("temporary-test-password",json.dumps(self.admin.audit_events()))
+
+    def test_state_uses_the_runtime_scopes_after_an_applied_revision(self):
+        replacement = ScopeSpec.from_mapping({**self.scope.public_dict(), "id": str(uuid4()), "slug": "replacement", "name": "Replacement", "cidr": "203.0.113.0/30"})
+        self.coordinator.config.return_value = RuntimeConfig(3, (replacement,), 2, 900)
+        self.store.active_hosts.return_value = []
+        self.store.events.return_value = []
+
+        status, _, body = self.request("GET", f"/api/state?scope_id={replacement.id}")
+
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["selected_scope_id"], replacement.id)
+        self.store.active_hosts.assert_called_once_with(replacement.id)
+
+    def test_scoped_stream_filter_never_forwards_another_scope_event(self):
+        self.assertTrue(event_matches_scope(self.scope.id, {"scope_id": self.scope.id}))
+        self.assertFalse(event_matches_scope(self.scope.id, {"scope_id": "another-scope"}))
+        self.assertFalse(event_matches_scope(self.scope.id, {"ip": "198.51.100.1"}))
+
+    def test_scope_configuration_requires_csrf_and_submits_a_complete_revision(self):
+        payload = self.runtime.public_snapshot()
+        self.assertEqual(self.request("PUT", "/api/config/scopes", payload, {"Content-Type":"application/json"})[0], 401)
+        cookie, csrf, _ = self.login()
+        headers = {"Content-Type":"application/json", "Cookie":cookie, "Origin":self.origin, "X-CSRF-Token":csrf}
+
+        status, _, body = self.request("PUT", "/api/config/scopes", payload, headers)
+
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(body)["applied"])
+        self.coordinator.apply.assert_called_once()

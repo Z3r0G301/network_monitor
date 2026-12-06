@@ -1,6 +1,6 @@
 /* Página independiente de preferencias y configuración efectiva. */
 const SETTINGS_KEY = 'soc-monitor-settings-v1';
-const settingsState = {timeZone:'UTC', administration:null};
+const settingsState = {timeZone:'UTC', administration:null, runtime:null};
 let csrfToken = null;
 
 function loadSettings() {
@@ -52,6 +52,11 @@ async function loadMonitorConfig() {
     const response = await fetch('/api/config', {cache:'no-store'});
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const config = await response.json();
+    settingsState.runtime = config;
+    const editor = document.querySelector('#scopes-editor');
+    if (editor && document.activeElement !== editor && Array.isArray(config.scopes)) {
+      editor.value = JSON.stringify({scopes:config.scopes, global_workers:config.global_workers, retention_seconds:config.retention_seconds}, null, 2);
+    }
     document.querySelector('#setting-network').textContent = config.network || '—';
     document.querySelector('#setting-interface').textContent = config.interface || '—';
     document.querySelector('#setting-polling').textContent = `${config.interval_seconds ?? '—'} s / ${config.timeout_seconds ?? '—'} s`;
@@ -104,6 +109,20 @@ document.querySelector('#logout-button').addEventListener('click', async () => {
     document.querySelector('#auth-status').textContent = 'Sesión cerrada.';
     await loadSession();
   } catch (_) { document.querySelector('#auth-status').textContent = 'No se pudo confirmar el cierre; vuelve a intentarlo.'; }
+  finally { button.disabled = false; }
+});
+document.querySelector('#scopes-save').addEventListener('click', async () => {
+  const button = document.querySelector('#scopes-save'), status = document.querySelector('#scopes-status');
+  button.disabled = true; status.textContent = '';
+  try {
+    if (!csrfToken) throw new Error('Inicia sesión para aplicar cambios.');
+    const payload = JSON.parse(document.querySelector('#scopes-editor').value);
+    const response = await fetch('/api/config/scopes', {method:'PUT', headers:{'Content-Type':'application/json','X-CSRF-Token':csrfToken}, body:JSON.stringify(payload)});
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || result.code || `HTTP ${response.status}`);
+    status.textContent = `Revisión ${result.revision} aplicada.`;
+    await loadMonitorConfig();
+  } catch (error) { status.textContent = `No se aplicó: ${error.message}`; }
   finally { button.disabled = false; }
 });
 

@@ -11,9 +11,16 @@ from pathlib import Path
 
 from .store import utc_iso
 from .admin import AdminStore
+from .config import RuntimeConfig
+from .scopes import ScopeSpec
 
 
-def make_handler(store, static_dir, config=None, admin=None, auth=None, monitor=None):
+def event_matches_scope(scope_id, event):
+    """Returns true only for telemetry explicitly produced by one scope."""
+    return bool(scope_id and isinstance(event, dict) and event.get("scope_id") == scope_id)
+
+
+def make_handler(store, static_dir, config=None, admin=None, auth=None, monitor=None, coordinator=None):
     """Crea un handler ligado a una instancia concreta de HostStore."""
     class Handler(BaseHTTPRequestHandler):
         """Expone la API de estado y los recursos estáticos del frontend."""
@@ -58,14 +65,28 @@ def make_handler(store, static_dir, config=None, admin=None, auth=None, monitor=
             self.wfile.write(body)
 
         def do_GET(self):  # noqa: N802
-            if self.path == "/api/auth/session":
+            request = urllib.parse.urlsplit(self.path)
+            path = request.path
+            query = urllib.parse.parse_qs(request.query, keep_blank_values=True)
+            # Scope edits are applied by the coordinator. Do not keep serving
+            # the bootstrap configuration after a successful atomic revision.
+            runtime_config = coordinator.config() if coordinator else config
+            scopes = tuple(getattr(runtime_config, "scopes", ()))
+            selected_scope_id = query.get("scope_id", [None])[-1]
+            selected_scope = None
+            if scopes:
+                selected_scope = next((scope for scope in scopes if scope.id == selected_scope_id), None) if selected_scope_id else next((scope for scope in scopes if scope.enabled), None)
+                if selected_scope_id and selected_scope is None:
+                    self._json(404, {"error": "scope not found"})
+                    return
+            if path == "/api/auth/session":
                 try:
                     current = self._auth_session()
                     self._json(200, {"configured": bool(auth and admin and admin.has_admin()), "authenticated": bool(current), "csrf_token": current[1]["csrf"] if current else None})
                 except sqlite3.Error:
                     self._json(503, {"error":"authentication unavailable"})
                 return
-            if self.path == "/api/probes/stream":
+            if path == "/api/probes/stream":
                 if not monitor:
                     self._json(503, {"error": "probe telemetry unavailable"})
                     return
@@ -89,6 +110,8 @@ def make_handler(store, static_dir, config=None, admin=None, auth=None, monitor=
                             continue
                         for event in events:
                             cursor = event["event_id"]
+                            if selected_scope is not None and not event_matches_scope(selected_scope.id, event):
+                                continue
                             event_type = event.get("type", "probe")
                             body = json.dumps(event, separators=(",", ":"), ensure_ascii=False)
                             self.wfile.write(f"id: {cursor}\nevent: {event_type}\ndata: {body}\n\n".encode())
@@ -96,17 +119,25 @@ def make_handler(store, static_dir, config=None, admin=None, auth=None, monitor=
                 except (BrokenPipeError, ConnectionResetError, OSError):
                     pass
                 return
-            if self.path == "/api/state":
+            if path == "/api/state":
                 now = time.time()
                 agent = monitor.status_snapshot() if monitor else {"cycle_id": 0, "scanning": False, "scan_status": "UNKNOWN", "heartbeat_at": None, "heartbeat_at_iso": None, "last_probe_activity_at": None, "last_probe_activity_at_iso": None, "stale_after_seconds": 15, "last_error": None, "recent_probes": []}
+                if selected_scope is not None:
+                    self._json(200, {"generated_at": now, "generated_at_iso": utc_iso(now),
+                                     "network": str(selected_scope.network),
+                                     "scopes": [scope.public_dict() for scope in scopes],
+                                     "selected_scope_id": selected_scope.id, "agent": agent,
+                                     "hosts": store.active_hosts(selected_scope.id),
+                                     "events": store.events(selected_scope.id)})
+                    return
                 self._json(200, {"generated_at": now, "generated_at_iso": utc_iso(now), "network": store.network, "agent": agent, "hosts": store.active_hosts(), "events": store.events()})
                 return
-            if self.path == "/api/config":
-                snapshot = config.public_snapshot() if config else {"read_only": True, "timestamp_storage": "UTC", "network": store.network}
+            if path == "/api/config":
+                snapshot = runtime_config.public_snapshot() if runtime_config else {"read_only": True, "timestamp_storage": "UTC", "network": store.network}
                 snapshot["administration"] = AdminStore.unavailable_snapshot()
                 if admin:
                     try:
-                        snapshot["administration"] = admin.public_snapshot(config)
+                        snapshot["administration"] = admin.public_snapshot(runtime_config)
                     except (sqlite3.Error, ValueError, TypeError, OverflowError, OSError):
                         # A failed diagnostic read must leave the public runtime
                         # settings usable, without serializing the exception.
@@ -114,17 +145,36 @@ def make_handler(store, static_dir, config=None, admin=None, auth=None, monitor=
                 self._json(200, snapshot)
                 return
             assets = {"/": ("index.html", "text/html; charset=utf-8"), "/index.html": ("index.html", "text/html; charset=utf-8"), "/settings": ("settings.html", "text/html; charset=utf-8"), "/topology": ("topology.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"), "/settings.js": ("settings.js", "text/javascript; charset=utf-8"), "/topology.js": ("topology.js", "text/javascript; charset=utf-8"), "/topology-page.js": ("topology-page.js", "text/javascript; charset=utf-8"), "/query-engine.js": ("query-engine.js", "text/javascript; charset=utf-8"), "/styles.css": ("styles.css", "text/css; charset=utf-8")}
-            if self.path in assets:
-                self._asset(*assets[self.path])
+            if path in assets:
+                self._asset(*assets[path])
                 return
             self.send_error(404)
 
         def do_PUT(self):  # noqa: N802
+            request = urllib.parse.urlsplit(self.path)
+            if request.path == "/api/config/scopes":
+                current = self._auth_session()
+                if not current:
+                    self._json(401, {"error":"authentication required"}); return
+                if not auth.origin_ok(self.headers) or not auth.csrf_ok(self.headers, current[1]):
+                    self._json(403, {"error":"forbidden"}); return
+                if coordinator is None:
+                    self._json(503, {"error":"runtime unavailable"}); return
+                try:
+                    payload = self._request_json()
+                    candidate = RuntimeConfig(1, tuple(ScopeSpec.from_mapping(scope) for scope in payload["scopes"]), int(payload["global_workers"]), int(payload["retention_seconds"]))
+                    revision = admin.request_runtime_config(current[1]["username"], candidate)
+                    desired = RuntimeConfig(revision, candidate.scopes, candidate.global_workers, candidate.retention_seconds)
+                    result = coordinator.apply(revision, desired)
+                    self._json(200 if result.applied else 409, {"revision":revision,"applied":result.applied,"code":result.code})
+                except (ValueError, KeyError, TypeError, json.JSONDecodeError):
+                    self._json(400, {"error":"invalid runtime configuration"})
+                return
             prefix, suffix = "/api/hosts/", "/description"
-            if not (self.path.startswith(prefix) and self.path.endswith(suffix)):
+            if not (request.path.startswith(prefix) and request.path.endswith(suffix)):
                 self.send_error(404)
                 return
-            identity_key = urllib.parse.unquote(self.path[len(prefix):-len(suffix)])
+            identity_key = urllib.parse.unquote(request.path[len(prefix):-len(suffix)])
             current = self._auth_session()
             if not current:
                 self._json(401, {"error": "authentication required"})
@@ -139,8 +189,12 @@ def make_handler(store, static_dir, config=None, admin=None, auth=None, monitor=
                     raise ValueError
                 # The two databases cannot commit atomically. Log the intent
                 # before changing the host, then log the outcome if available.
-                admin.record_audit(current[1]["username"], "description_change_requested", {"identity_key":identity_key})
-                store.set_description(identity_key, description)
+                audit_subject = "host_id" if coordinator else "identity_key"
+                admin.record_audit(current[1]["username"], "description_change_requested", {audit_subject:identity_key})
+                if coordinator:
+                    store.set_scoped_description(identity_key, description)
+                else:
+                    store.set_description(identity_key, description)
             except (ValueError, json.JSONDecodeError):
                 self._json(400, {"error": "invalid description"})
                 return
@@ -148,7 +202,7 @@ def make_handler(store, static_dir, config=None, admin=None, auth=None, monitor=
                 self._json(503, {"error":"storage unavailable"})
                 return
             try:
-                admin.record_audit(current[1]["username"], "description_changed", {"identity_key":identity_key})
+                admin.record_audit(current[1]["username"], "description_changed", {"host_id" if coordinator else "identity_key":identity_key})
             except sqlite3.Error:
                 logging.getLogger(__name__).warning("Description saved; administrative outcome log unavailable")
             auth.session(self.headers, touch=True)
@@ -238,13 +292,14 @@ class TLSHTTPServer(ThreadingHTTPServer):
         super().process_request_thread(request, address)
 
 
-def serve(store, monitor, host, port, static_dir, config=None, admin=None, auth=None, tls_cert=None, tls_key=None, tls_context=None):
+def serve(store, monitor, host, port, static_dir, config=None, admin=None, auth=None, coordinator=None, tls_cert=None, tls_key=None, tls_context=None):
     """Arranca solo HTTPS y polling, y los detiene ordenadamente al salir."""
     context = tls_context if tls_context is not None else create_tls_context(tls_cert, tls_key)
     if context.protocol != ssl.PROTOCOL_TLS_SERVER or context.minimum_version < ssl.TLSVersion.TLSv1_2:
         raise ValueError("se requiere contexto TLS de servidor con mínimo TLS 1.2")
-    server = TLSHTTPServer((host, port), make_handler(store, Path(static_dir), config=config, admin=admin, auth=auth, monitor=monitor), context)
-    thread = __import__("threading").Thread(target=monitor.run_forever, daemon=True, name="icmp-poller")
+    server = TLSHTTPServer((host, port), make_handler(store, Path(static_dir), config=config, admin=admin, auth=auth, monitor=monitor, coordinator=coordinator), context)
+    target = (lambda: monitor.run_runtime_forever(coordinator)) if coordinator else monitor.run_forever
+    thread = __import__("threading").Thread(target=target, daemon=True, name="icmp-poller")
     thread.start()
     try:
         server.serve_forever()

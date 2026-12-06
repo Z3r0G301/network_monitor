@@ -73,6 +73,20 @@ class MonitorService:
                 self._scoped_futures[future] = job
             return jobs
 
+    def dispatch_runtime(self, coordinator, now=None):
+        """Plans from the applied scoped store and executes only that revision."""
+        runtime = coordinator.config()
+        with self._status_lock:
+            if self._runtime_config is not runtime:
+                self.apply_runtime(runtime)
+        scopes = {scope.id: scope for scope in runtime.scopes}
+        snapshot = self.store.scoped_scheduler_snapshot(runtime.scopes)
+        return self.dispatch_scoped(
+            snapshot,
+            lambda job: self.execute_scoped(job, scopes[job.scope_id], coordinator),
+            now=now,
+        )
+
     def run_once(self):
         """Ejecuta un ciclo y registra un heartbeat al completarlo."""
         with self._status_lock:
@@ -301,6 +315,19 @@ class MonitorService:
             jobs = self.run_once()
             delay = self._wait_delay(cycle_started_at, jobs)
             self._stop.wait(delay)
+
+    def run_runtime_forever(self, coordinator):
+        """Continuously dispatches the revisioned scoped runtime without legacy scans."""
+        while not self._stop.is_set():
+            try:
+                self.dispatch_runtime(coordinator)
+                with self._status_lock:
+                    self._heartbeat_at = time.time()
+                    self._last_error = None
+            except Exception as error:
+                with self._status_lock:
+                    self._last_error = type(error).__name__
+            self._stop.wait(0.1)
 
     def stop(self):
         """Solicita el cierre ordenado del ciclo."""

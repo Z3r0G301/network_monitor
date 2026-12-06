@@ -147,7 +147,7 @@ test('radial model adds usable unobserved addresses in numeric clockwise order o
   assert.ok(expanded.hosts[1].x > expanded.hosts[0].x, 'increasing IPs advance clockwise');
 });
 
-function topologyPage(savedPreference = null) {
+function topologyPage(savedPreference = null, EventSource = undefined) {
   const listeners = new Map();
   const toggle = {checked:false, addEventListener(type, listener) { listeners.set(type, listener); },
     fire(type) { listeners.get(type)?.({currentTarget:this}); }};
@@ -164,9 +164,12 @@ function topologyPage(savedPreference = null) {
   const context = vm.createContext({document, Date, console, requestAnimationFrame:() => 1, localStorage:{
     getItem:key => key === 'soc-topology-show-unobserved' ? savedPreference : null,
     setItem:(key, value) => values.set(key, value)
-  }, window:{SocTopology:{render(...args) { calls.push(args); }}}, setInterval() {}, EventSource:undefined});
+  }, window:{SocTopology:{render(...args) { calls.push(args); }}}, setInterval() {}, EventSource});
   const source = fs.readFileSync('static/topology-page.js', 'utf8');
-  vm.runInContext(source.slice(0, source.indexOf('refreshTopology();')), context);
+  // Keep the complete selector handler. Scope selection also refreshes the
+  // page, so the first occurrence now lives inside that handler rather than
+  // at the bootstrap boundary.
+  vm.runInContext(source.slice(0, source.lastIndexOf('refreshTopology();')), context);
   return {calls, context, toggle, values, run:code => vm.runInContext(code, context)};
 }
 
@@ -213,4 +216,30 @@ test('topology retains a pending probe until its real result arrives', () => {
   assert.equal(page.run("topologyState.probes.get('slow').expires_at"), null);
   page.run('pruneProbes(Number.MAX_SAFE_INTEGER)');
   assert.ok(page.run("topologyState.probes.has('slow')"));
+});
+
+test('topology ignores telemetry from another selected scope', () => {
+  const page = topologyPage();
+  page.run("topologyState.selectedScopeId='scope-b'");
+  page.run("mergeProbe({event_id:1,scope_id:'scope-a',probe_id:'foreign',ip:'192.0.2.2',method:'icmp'})");
+
+  assert.equal(page.run("topologyState.probes.size"), 0);
+});
+
+test('topology opens its telemetry stream for the selected scope and replaces it on change', () => {
+  const streams = [];
+  function FakeEventSource(url) {
+    this.url = url;
+    this.close = () => { this.closed = true; };
+    this.addEventListener = () => {};
+    streams.push(this);
+  }
+  const page = topologyPage(null, FakeEventSource);
+
+  page.run("topologyState.selectedScopeId='scope-a'; connectProbeStream()");
+  page.run("topologyState.selectedScopeId='scope-b'; connectProbeStream()");
+
+  assert.equal(streams[0].url, '/api/probes/stream?scope_id=scope-a');
+  assert.equal(streams[0].closed, true);
+  assert.equal(streams[1].url, '/api/probes/stream?scope_id=scope-b');
 });

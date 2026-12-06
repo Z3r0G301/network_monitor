@@ -114,9 +114,11 @@ class AdminStore:
         from .config import RuntimeConfig
         if not isinstance(config, RuntimeConfig) or not isinstance(actor, str) or not actor:
             raise ValueError("configuración runtime inválida")
-        payload = json.dumps(config.public_snapshot(), sort_keys=True, separators=(",", ":"))
         with self.lock:
             revision = (self.db.execute("SELECT COALESCE(MAX(revision),0)+1 FROM config_revisions").fetchone()[0])
+            if config.revision != revision:
+                config = RuntimeConfig(revision, config.scopes, config.global_workers, config.retention_seconds)
+            payload = json.dumps(config.public_snapshot(), sort_keys=True, separators=(",", ":"))
             now = time.time()
             self.db.execute("INSERT INTO config_revisions(revision,status,config_json,created_at) VALUES (?,'pending',?,?)", (revision, payload, now))
             self.db.execute("INSERT INTO audit_log(timestamp,actor,action,revision,details_json) VALUES (?,?,?,?,?)", (now, actor, "configuration_requested", revision, json.dumps({"source":"runtime"})))

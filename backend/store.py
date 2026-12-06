@@ -530,3 +530,23 @@ class HostStore:
                 event["timestamp_iso"] = utc_iso(event["timestamp"])
             return result
 
+    def scoped_scheduler_snapshot(self, scopes):
+        """Returns only already-observed checks and retries for enabled scopes."""
+        values = {}
+        with self.lock:
+            for scope in scopes:
+                rows = [dict(row) for row in self.db.execute("""
+                    SELECT h.host_id,a.ip,a.assignment_version,c.method,c.target,c.status,
+                           c.last_probe,c.last_failure,c.fail_count
+                    FROM scoped_hosts h
+                    JOIN scoped_addresses a ON a.host_id=h.host_id AND a.unassigned_at IS NULL
+                    JOIN scoped_checks c ON c.host_id=h.host_id
+                    WHERE h.scope_id=? AND h.monitoring_state='ACTIVE' AND c.last_success IS NOT NULL
+                    ORDER BY h.host_id,c.method,c.target
+                """, (scope.id,)).fetchall()]
+                values[scope.id] = {
+                    "known_checks": rows,
+                    "retries": [row for row in rows if row["status"] == "RETRYING"],
+                }
+        return values
+

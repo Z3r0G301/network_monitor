@@ -3,11 +3,13 @@
 import argparse
 from pathlib import Path
 
-from .config import MonitorConfig
+from .config import MonitorConfig, RuntimeConfig
 from .admin import AdminStore
 from .auth import AuthManager
 from .http import create_tls_context, serve
 from .service import MonitorService
+from .runtime import RuntimeCoordinator
+from .scopes import bootstrap_scope_from_cli
 from .store import HostStore
 
 
@@ -30,6 +32,8 @@ def main():
     parser.add_argument("--workers", type=int, default=48)
     parser.add_argument("--retention", type=int, default=900)
     parser.add_argument("--interface", default="eth0")
+    parser.add_argument("--bootstrap-disabled", action="store_true",
+                        help="create a disabled first scope; requires explicit operator enablement")
     parser.add_argument("--arp-discovery-interval", type=int, default=1)
     parser.add_argument("--icmp-discovery-interval", type=int, default=1)
     parser.add_argument("--tcp-interval", type=int, default=15)
@@ -59,7 +63,20 @@ def main():
     store = HostStore(args.db, retention_seconds=config.retention, network=str(config.network))
     admin = AdminStore(DEFAULT_ADMIN_DB, config)
     auth = AuthManager(admin, public_origin)
-    serve(store, MonitorService(store, config), args.bind, args.port, ROOT / "static", config=config, admin=admin, auth=auth, tls_context=tls_context)
+    bootstrap = bootstrap_scope_from_cli(args)
+    runtime = admin.applied_runtime_config()
+    if runtime is None:
+        store.migrate_scoped(bootstrap, args.db.with_suffix(".before-scopes.sqlite3"))
+        revision = admin.request_runtime_config("system", RuntimeConfig(2, (bootstrap,), args.workers, args.retention))
+        runtime = RuntimeConfig(revision, (bootstrap,), args.workers, args.retention)
+    else:
+        store.migrate_scoped(runtime.scopes[0] if runtime.scopes else bootstrap)
+    coordinator = RuntimeCoordinator(store, admin, runtime)
+    if admin.snapshot()["status"] == "pending":
+        coordinator.apply(runtime.revision, runtime)
+    monitor = MonitorService(store, config)
+    monitor.apply_runtime(runtime)
+    serve(store, monitor, args.bind, args.port, ROOT / "static", config=runtime, admin=admin, auth=auth, coordinator=coordinator, tls_context=tls_context)
 
 
 if __name__ == "__main__":

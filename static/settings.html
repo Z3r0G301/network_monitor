@@ -47,6 +47,11 @@
       <div class="setting-value"><span>Último evento</span><b id="setting-last-event">—</b></div>
     </div>
   </section>
+  <section class="settings-panel" aria-labelledby="scopes-title">
+    <div class="settings-heading"><div><div class="eyebrow">SCOPES DE MONITOREO</div><h2 id="scopes-title">Configuración runtime</h2></div><span class="muted">Documento completo · aplicación atómica</span></div>
+    <textarea id="scopes-editor" rows="14" spellcheck="false" aria-label="Configuración JSON de scopes"></textarea>
+    <div class="settings-actions"><button id="scopes-save" type="button">Validar y aplicar</button><span id="scopes-status" class="muted" role="status"></span></div>
+  </section>
   <p id="settings-status" class="muted" role="status" aria-live="polite">Cargando configuración…</p>
 </main>
 <script src="/settings.js" defer></script>
