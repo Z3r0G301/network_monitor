@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- No new network scope may be enabled as a side effect.
+- No new network scope may be enabled as a side effect. Saving a disabled scope may apply an atomic configuration revision but must not dispatch probes.
 - Do not send probes or change active services.
 - Preserve backend scope validation, admin authentication, CSRF and atomic apply.
 - Do not expose a user-editable ID or require JSON editing.
@@ -39,10 +39,10 @@
 
 **Files:** new `static/agents.js`, `static/styles.css`, `tests/test_agents.js`.
 
-- [x] Add tests for local-agent rendering, generated UUID/slug, L2/L3 method choices, create-disabled default, and edit preservation.
+- [x] Add tests for local-agent rendering, generated UUID/slug, L2/L3 method choices, real create/activation form submissions, create-disabled default, and edit preservation.
 - [x] Verify the tests fail before implementation.
 - [x] Implement load/render/add/edit/save/enable/disable using the existing authenticated API. Keep auth form on the page and preserve current global workers/retention values in the request.
-- [x] Verify focused Node and authenticated HTTP tests pass.
+- [x] Verify focused Node and authenticated HTTP tests pass, including real form submission and confirmation behavior.
 
 ### Task 3: Remove JSON editing and retain read-only diagnostics
 
@@ -51,13 +51,14 @@
 - [x] Add tests asserting settings has no JSON editor, links to Agents and summarizes multi-scope runtime data.
 - [x] Remove the JSON editor/save handler; keep effective config and revision state read-only.
 - [x] Update operator docs with the new UI and explicit activation behavior.
-- [x] Run all Python and Node tests: 125 Python and 69 JavaScript tests passed.
+- [x] Run all Python and Node tests after audit fixes: 125 Python and 71 JavaScript tests passed.
 - [x] Commit is pending after independent final audit.
 
 ### Task 4: Independent audit and final verification
 
 **Files:** all changed files.
 
-- [ ] Review diff for scope activation, config field loss, auth/CSRF, responsive layout and API boundaries.
-- [ ] Fix findings with regression tests.
-- [ ] Run the complete Python and Node suites, inspect `git diff --check` and commit final state.
+- [x] Review diff for scope activation, config field loss, auth/CSRF, responsive layout and API boundaries; initial review completed, final validation pending.
+- [x] Fix findings and add regression tests; no probes are initiated by saving a disabled scope.
+- [x] Run the complete Python and Node suites: 125 Python and 71 JavaScript tests passed; `git diff --check` and syntax checks pass.
+- [ ] Re-review audit fixes and commit final state.

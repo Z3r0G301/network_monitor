@@ -9,7 +9,8 @@ esa opción; una revisión aplicada existente conserva su configuración.
 
 1. Abre `/agents`. La tarjeta **Este servidor** representa el agente local; su
    identificador interno es `local`.
-2. Inicia sesión con la cuenta administrativa local para poder guardar cambios.
+2. Inicia sesión con la cuenta administrativa local; la API de escritura exige
+   sesión HTTPS, origen válido y token CSRF.
 3. Pulsa **Agregar red** y escribe un nombre visible, el rango CIDR y la
    interfaz que llega al segmento. El sistema genera automáticamente el UUID
    interno y el slug; no hay que escogerlos ni editarlos.
@@ -18,8 +19,8 @@ esa opción; una revisión aplicada existente conserva su configuración.
    deshabilitado en L3. El formulario acepta hasta 256 direcciones candidatas.
 5. Selecciona ICMP, ARP y/o TCP. Los puertos TCP y los límites de cadencia,
    concurrencia y timeout se editan en **Opciones avanzadas de sondeo**.
-6. Pulsa **Guardar red deshabilitada**. Revisar o guardar la configuración no
-   inicia sondeos.
+6. Pulsa **Guardar red deshabilitada**. Esto guarda una nueva revisión de
+   configuración, pero no inicia sondeos mientras la red permanezca apagada.
 7. Cuando hayas confirmado autorización y rango, pulsa **Habilitar** en la
    tarjeta. La confirmación muestra el CIDR y los métodos; aceptar inicia los
    sondeos. Se puede deshabilitar desde la misma tarjeta.

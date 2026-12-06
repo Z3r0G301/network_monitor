@@ -21,6 +21,8 @@ soportados.
 - Generar internamente UUID y slug al crear una red; no pedirlos al usuario.
 - Crear scopes nuevos deshabilitados. Habilitarlos es una acción separada,
   explícita y confirmada. No habilitar ni añadir redes al desplegar esta UI.
+- Guardar una red deshabilitada aplica una revisión atómica de configuración;
+  no inicia sondas mientras `enabled` siga en `false`.
 - Mantener autenticación administrativa, CSRF y aplicación atómica existente.
 - Conservar ajustes globales en Configuración; scopes y asignación pertenecen
   a Agentes.

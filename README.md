@@ -60,7 +60,8 @@ En `/agents`, el agente **Este servidor** muestra las redes asignadas y permite
 crearlas o editarlas con formularios. El UUID interno y el slug se generan
 automáticamente; no hay que elegirlos ni editar JSON. Una red nueva queda
 deshabilitada y solo empieza a sondearse después de pulsar **Habilitar** y
-confirmar su alcance. Cambiar el CIDR, modo o interfaz de una red activa la
+confirmar su alcance. Guardar una red deshabilitada sí registra una revisión
+runtime, pero no lanza sondas. Cambiar el CIDR, modo o interfaz de una red activa la
 guarda deshabilitada para exigir esa confirmación por separado. Los cambios
 requieren sesión administrativa HTTPS y protección CSRF. Una revisión inválida
 o que no se aplique deja vigente la configuración runtime anterior. Los scopes

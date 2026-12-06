@@ -9,6 +9,32 @@ const context=vm.createContext({crypto:{randomUUID:()=> '123e4567-e89b-42d3-a456
 vm.runInContext(source.slice(0,source.indexOf('\ninitializeAgents();')),context);
 const build=(form,scopes=[],existing=null)=>context.buildScope(form,scopes,existing);
 
+function agentPageHarness(initialConfig,confirm=()=>true) {
+  const elements=new Map(), calls=[];
+  const element=()=>({value:'',textContent:'',innerHTML:'',hidden:false,disabled:false,focus(){},reset(){}});
+  const get=selector=>{if(!elements.has(selector))elements.set(selector,element());return elements.get(selector);};
+  for(const selector of ['#scope-form-status','#scope-name','#scope-cidr','#scope-mode','#scope-interface','#tcp-ports','#profile-interval','#profile-timeout','#profile-workers','#profile-rate','#profile-candidates','#profile-retries','#scope-submit','#agents-status','#scope-editor-panel','#scope-form','#scope-list','#add-scope','#scope-count','#agent-revision','#local-agent-status'])get(selector);
+  const methods=['icmp','arp','tcp'].map(value=>({value,checked:false}));
+  const state={config:initialConfig};
+  const harnessContext=vm.createContext({crypto:{randomUUID:()=> '123e4567-e89b-42d3-a456-426614174001'},
+    document:{querySelector:get,querySelectorAll:selector=>selector.includes('data-method')?methods.filter(item=>item.checked):[]},
+    window:{confirm},
+    fetch:async(url,options={})=>{
+      calls.push({url,options});
+      if(url==='/api/config/scopes'){
+        const payload=JSON.parse(options.body);
+        state.config={...state.config,...payload,revision:state.config.revision+1};
+        return {ok:true,status:200,json:async()=>({revision:state.config.revision,applied:true})};
+      }
+      if(url==='/api/config')return {ok:true,status:200,json:async()=>state.config};
+      throw new Error(`Unexpected request ${url}`);
+    }});
+  vm.runInContext(source.slice(0,source.indexOf('\ninitializeAgents();')),harnessContext);
+  const run=expression=>vm.runInContext(expression,harnessContext);
+  run(`agentPage.config=${JSON.stringify(initialConfig)};agentPage.csrfToken='csrf-token'`);
+  return {run,get,calls,methods,state};
+}
+
 test('new local-agent scope gets generated identity and is disabled by default',()=>{
   const scope=build({name:'Casa Oficina',cidr:'192.0.2.0/24',mode:'l2',interface:'eth0',methods:['icmp','arp'],tcpPorts:'22, 443'});
   assert.equal(scope.id,'123e4567-e89b-42d3-a456-426614174000');
@@ -80,4 +106,39 @@ test('agent method controls are addressable by the form reader',()=>{
   const html=fs.readFileSync(path.join(__dirname,'../static/agents.html'),'utf8');
   for(const method of ['icmp','arp','tcp']) assert.match(html,new RegExp(`id="method-${method}"[^>]*data-method`));
   assert.match(html,/id="add-scope"[^>]*disabled/);
+});
+
+test('submitting the real scope form saves the new scope disabled and preserves the running one',async()=>{
+  const existing={id:'existing',slug:'local',name:'Casa',cidr:'192.0.2.0/24',mode:'l2',collector_id:'local',interface:'eth0',methods:['icmp'],enabled:true,
+    probe_profile:{interval_seconds:5,timeout_seconds:1,retry_delays_seconds:[1,2],max_in_flight:48,discovery_rate_per_second:16,max_candidates:256,tcp_ports:[22]}};
+  const h=agentPageHarness({revision:2,global_workers:48,retention_seconds:900,scopes:[existing]});
+  for(const [selector,value] of [['#scope-name','Laboratorio'],['#scope-cidr','198.51.100.7/24'],['#scope-mode','l3'],['#scope-interface','eth1'],['#tcp-ports','443']])h.get(selector).value=value;
+  h.methods[0].checked=true;
+
+  await h.run('saveScope({preventDefault(){}})');
+
+  const write=h.calls.find(call=>call.url==='/api/config/scopes');
+  assert.ok(write);
+  const payload=JSON.parse(write.options.body);
+  assert.equal(payload.global_workers,48);
+  assert.equal(payload.retention_seconds,900);
+  assert.equal(payload.scopes[0].enabled,true);
+  assert.equal(payload.scopes[1].cidr,'198.51.100.0/24');
+  assert.equal(payload.scopes[1].enabled,false);
+  assert.equal(h.calls.some(call=>call.url.includes('/api/probe')),false);
+});
+
+test('scope activation asks for confirmation and sends nothing when declined',async()=>{
+  const scope={id:'scope-2',slug:'lab',name:'Laboratorio',cidr:'198.51.100.0/24',mode:'l3',collector_id:'local',interface:'eth1',methods:['icmp'],enabled:false,
+    probe_profile:{interval_seconds:5,timeout_seconds:1,retry_delays_seconds:[1,2],max_in_flight:4,discovery_rate_per_second:4,max_candidates:254,tcp_ports:[443]}};
+  let confirmed=false,confirmation='';
+  const h=agentPageHarness({revision:2,global_workers:48,retention_seconds:900,scopes:[scope]},message=>{confirmation=message;return confirmed;});
+  await h.run("toggleScope('scope-2')");
+  assert.equal(h.calls.length,0);
+  assert.match(confirmation,/198\.51\.100\.0\/24.*L3 enrutada.*ICMP/);
+
+  confirmed=true;
+  await h.run("toggleScope('scope-2')");
+  const payload=JSON.parse(h.calls.find(call=>call.url==='/api/config/scopes').options.body);
+  assert.equal(payload.scopes[0].enabled,true);
 });
