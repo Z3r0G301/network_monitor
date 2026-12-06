@@ -20,6 +20,15 @@ def event_matches_scope(scope_id, event):
     return bool(scope_id and isinstance(event, dict) and event.get("scope_id") == scope_id)
 
 
+def probe_event_matches_agent(agent_id, scope_ids, event):
+    """Returns true only for probe telemetry owned by the requested agent."""
+    return bool(
+        agent_id and isinstance(event, dict)
+        and event.get("agent_id") == agent_id
+        and event.get("scope_id") in scope_ids
+    )
+
+
 def make_handler(store, static_dir, config=None, admin=None, auth=None, monitor=None, coordinator=None):
     """Crea un handler ligado a una instancia concreta de HostStore."""
     class Handler(BaseHTTPRequestHandler):
@@ -86,10 +95,105 @@ def make_handler(store, static_dir, config=None, admin=None, auth=None, monitor=
                 except sqlite3.Error:
                     self._json(503, {"error":"authentication unavailable"})
                 return
+            if path == "/api/agents":
+                if not admin:
+                    self._json(503, {"error": "agent catalog unavailable"})
+                    return
+                status_snapshot = monitor.status_snapshot() if monitor else {}
+                summaries = []
+                for agent in admin.list_agents():
+                    owned = [scope for scope in scopes if scope.collector_id == agent["agent_id"]]
+                    summary = dict(agent)
+                    summary.update({
+                        "health": status_snapshot.get("scan_status", "UNKNOWN") if agent["kind"] == "local" else "NOT_CONNECTED",
+                        "scope_count": len(owned),
+                        "enabled_scope_count": sum(bool(scope.enabled) for scope in owned),
+                        "applied_revision": getattr(runtime_config, "revision", None) if agent["kind"] == "local" else None,
+                    })
+                    summaries.append(summary)
+                self._json(200, {"agents": summaries})
+                return
+            if path == "/api/overview":
+                if not admin:
+                    self._json(503, {"error": "agent catalog unavailable"})
+                    return
+                status_snapshot = monitor.status_snapshot() if monitor else {}
+                summaries = []
+                for agent in admin.list_agents():
+                    owned = [scope for scope in scopes if scope.collector_id == agent["agent_id"]]
+                    summaries.append({
+                        "agent_id": agent["agent_id"], "display_name": agent["display_name"],
+                        "kind": agent["kind"],
+                        "health": status_snapshot.get("scan_status", "UNKNOWN") if agent["kind"] == "local" else "NOT_CONNECTED",
+                        "scope_count": len(owned),
+                        "enabled_scope_count": sum(bool(scope.enabled) for scope in owned),
+                        "applied_revision": getattr(runtime_config, "revision", None) if agent["kind"] == "local" else None,
+                    })
+                self._json(200, {"agents": summaries, "activity": store.scoped_activity(limit=50)})
+                return
+            if path.startswith("/api/agents/"):
+                parts = path.strip("/").split("/")
+                agent_id = urllib.parse.unquote(parts[2]) if len(parts) >= 3 else ""
+                if not admin:
+                    self._json(503, {"error": "agent catalog unavailable"})
+                    return
+                agent = admin.get_agent(agent_id)
+                if agent is None:
+                    self._json(404, {"error": "agent not found"})
+                    return
+                owned = [scope for scope in scopes if scope.collector_id == agent_id]
+                if len(parts) == 3:
+                    status_snapshot = monitor.status_snapshot() if monitor else {}
+                    self._json(200, {
+                        "agent": {**agent,
+                                  "health": status_snapshot.get("scan_status", "UNKNOWN") if agent["kind"] == "local" else "NOT_CONNECTED",
+                                  "applied_revision": getattr(runtime_config, "revision", None) if agent["kind"] == "local" else None},
+                        "scopes": [scope.public_dict() for scope in owned],
+                    })
+                    return
+                view = parts[3] if len(parts) == 4 else ""
+                requested_scope_id = query.get("scope_id", [None])[-1]
+                requested_scope = next((scope for scope in owned if scope.id == requested_scope_id), None) if requested_scope_id else None
+                if requested_scope_id and requested_scope is None:
+                    self._json(404, {"error": "scope not found"})
+                    return
+                if view == "state":
+                    selected = requested_scope or next((scope for scope in owned if scope.enabled), None)
+                    now = time.time()
+                    snapshot = monitor.status_snapshot() if monitor else {"cycle_id": 0, "scanning": False, "scan_status": "UNKNOWN", "heartbeat_at": None, "heartbeat_at_iso": None, "last_probe_activity_at": None, "last_probe_activity_at_iso": None, "stale_after_seconds": 15, "last_error": None, "recent_probes": []}
+                    payload = {"generated_at": now, "generated_at_iso": utc_iso(now),
+                               "agent_id": agent_id, "agent": snapshot,
+                               "scopes": [scope.public_dict() for scope in owned],
+                               "selected_scope_id": selected.id if selected else None,
+                               "network": str(selected.network) if selected else None,
+                               "hosts": store.active_hosts(selected.id) if selected else [],
+                               "events": store.events(selected.id) if selected else []}
+                    self._json(200, payload)
+                    return
+                if view == "events":
+                    self._json(200, {"agent_id": agent_id,
+                                     "events": store.scoped_activity(agent_id=agent_id, scope_id=requested_scope_id, limit=200)})
+                    return
+                self._json(404, {"error": "agent endpoint not found"})
+                return
             if path == "/api/probes/stream":
                 if not monitor:
                     self._json(503, {"error": "probe telemetry unavailable"})
                     return
+                requested_agent_id = query.get("agent_id", [None])[-1]
+                requested_scope_id = query.get("scope_id", [None])[-1]
+                agent_scope_ids = None
+                if requested_agent_id is not None:
+                    if not admin or admin.get_agent(requested_agent_id) is None:
+                        self._json(404, {"error": "agent not found"})
+                        return
+                    agent_scopes = [scope for scope in scopes if scope.collector_id == requested_agent_id]
+                    agent_scope_ids = {scope.id for scope in agent_scopes}
+                    if requested_scope_id is not None and requested_scope_id not in agent_scope_ids:
+                        self._json(404, {"error": "scope not found"})
+                        return
+                    if requested_scope_id is not None:
+                        agent_scope_ids = {requested_scope_id}
                 try:
                     cursor = int(self.headers.get("Last-Event-ID", "0") or 0)
                 except ValueError:
@@ -110,7 +214,9 @@ def make_handler(store, static_dir, config=None, admin=None, auth=None, monitor=
                             continue
                         for event in events:
                             cursor = event["event_id"]
-                            if selected_scope is not None and not event_matches_scope(selected_scope.id, event):
+                            if requested_agent_id is not None and not probe_event_matches_agent(requested_agent_id, agent_scope_ids, event):
+                                continue
+                            if requested_agent_id is None and selected_scope is not None and not event_matches_scope(selected_scope.id, event):
                                 continue
                             event_type = event.get("type", "probe")
                             body = json.dumps(event, separators=(",", ":"), ensure_ascii=False)

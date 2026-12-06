@@ -95,6 +95,80 @@ class AuthHTTPTests(unittest.TestCase):
         self.assertIn("javascript", headers["Content-Type"])
         self.assertIn(b"collector_id", script)
 
+    def test_agent_api_lists_local_scopes_and_rejects_unknown_agents(self):
+        self.store.active_hosts.return_value = []
+        self.store.events.return_value = []
+        self.store.scoped_activity.return_value = []
+        status, _, body = self.request("GET", "/api/agents")
+        self.assertEqual(status, 200)
+        payload = json.loads(body)
+        self.assertEqual([row["agent_id"] for row in payload["agents"]], ["local"])
+        self.assertEqual(payload["agents"][0]["scope_count"], 1)
+        status, _, body = self.request("GET", "/api/agents/local")
+        self.assertEqual(status, 200)
+        detail = json.loads(body)
+        self.assertEqual(detail["agent"]["display_name"], "Este servidor")
+        self.assertEqual(detail["scopes"][0]["id"], self.scope.id)
+        self.assertEqual(self.request("GET", "/api/agents/missing")[0], 404)
+
+    def test_agent_state_rejects_scope_owned_by_another_agent(self):
+        foreign = ScopeSpec.from_mapping({**self.scope.public_dict(), "id":str(uuid4()), "collector_id":"remote-1"})
+        self.coordinator.config.return_value = SimpleNamespace(revision=2, scopes=(self.scope, foreign), public_snapshot=self.runtime.public_snapshot)
+        self.store.active_hosts.return_value = []
+        self.store.events.return_value = []
+        status, _, _ = self.request("GET", f"/api/agents/local/state?scope_id={foreign.id}")
+        self.assertEqual(status, 404)
+        self.store.active_hosts.assert_not_called()
+
+    def test_global_overview_has_attributed_activity_without_host_inventory(self):
+        self.store.scoped_activity.return_value = [{
+            "event_id": 5, "agent_id":"local", "scope_id":self.scope.id,
+            "scope_name":"Routed", "ip":"198.51.100.2", "description":"router",
+            "timestamp":10, "timestamp_iso":"1970-01-01T00:00:10Z", "new_status":"UP",
+        }]
+        status, _, body = self.request("GET", "/api/overview")
+        self.assertEqual(status, 200)
+        payload = json.loads(body)
+        self.assertEqual(payload["activity"][0]["agent_id"], "local")
+        self.assertEqual(payload["activity"][0]["scope_id"], self.scope.id)
+        self.assertNotIn("hosts", payload)
+        self.assertNotIn("ipam", payload)
+
+    def test_probe_stream_rejects_unknown_agent_and_foreign_scope_before_opening_stream(self):
+        handler = make_handler(self.store, Path(__file__).parents[1] / "static", self.runtime, self.admin, self.auth, monitor=Mock(), coordinator=self.coordinator)
+        original = self.server.RequestHandlerClass
+        self.server.RequestHandlerClass = handler
+        try:
+            self.assertEqual(self.request("GET", "/api/probes/stream?agent_id=missing")[0], 404)
+            self.assertEqual(self.request("GET", f"/api/probes/stream?agent_id=local&scope_id=foreign")[0], 404)
+        finally:
+            self.server.RequestHandlerClass = original
+
+    def test_probe_stream_for_agent_forwards_only_its_selected_scope(self):
+        class ProbeSource:
+            calls = 0
+            def probe_events_since(source, cursor, timeout=1):
+                source.calls += 1
+                if source.calls == 1:
+                    return [
+                        {"event_id":1,"agent_id":"other","scope_id":self.scope.id,"type":"probe_started"},
+                        {"event_id":2,"agent_id":"local","scope_id":"foreign","type":"probe_started"},
+                        {"event_id":3,"agent_id":"local","scope_id":self.scope.id,"type":"probe_finished","probe_id":"owned"},
+                    ]
+                raise BrokenPipeError()
+        source = ProbeSource()
+        handler = make_handler(self.store, Path(__file__).parents[1] / "static", self.runtime, self.admin, self.auth, monitor=source, coordinator=self.coordinator)
+        original = self.server.RequestHandlerClass
+        self.server.RequestHandlerClass = handler
+        try:
+            status, _, body = self.request("GET", f"/api/probes/stream?agent_id=local&scope_id={self.scope.id}")
+        finally:
+            self.server.RequestHandlerClass = original
+        self.assertEqual(status, 200)
+        self.assertIn(b'"probe_id":"owned"', body)
+        self.assertNotIn(b'"agent_id":"other"', body)
+        self.assertNotIn(b'"scope_id":"foreign"', body)
+
     def test_put_rejects_missing_auth_csrf_and_wrong_or_absent_origin(self):
         cookie, csrf, _ = self.login()
         path="/api/hosts/test/description"

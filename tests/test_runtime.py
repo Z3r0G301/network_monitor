@@ -87,6 +87,21 @@ class ScopedStoreTests(unittest.TestCase):
         self.assertEqual(self.store.active_hosts(self.l2.id)[0]["host_id"], first["host_id"])
         self.assertEqual(self.store.active_hosts(second_scope.id)[0]["host_id"], second["host_id"])
 
+    def test_scoped_activity_attributes_scope_agent_and_description_newest_first(self):
+        local = self.store.record_observation(self.l2, "192.0.2.13", "icmp", True, now=100)
+        self.store.set_scoped_description(local["host_id"], "Local lamp", now=101)
+        remote_scope = scoped("l3", "192.0.2.0/28", "remote", collector_id="remote-1")
+        self.store.apply_scopes((self.l2, self.l3, remote_scope), revision=3)
+        remote = self.store.record_observation(remote_scope, "192.0.2.13", "tcp", True, target="443", now=102)
+
+        all_activity = self.store.scoped_activity(limit=10)
+        self.assertEqual([item["scope_id"] for item in all_activity[:2]], [remote_scope.id, self.l2.id])
+        self.assertEqual(all_activity[0]["agent_id"], "remote-1")
+        self.assertEqual(all_activity[1]["agent_id"], "local")
+        self.assertEqual(all_activity[1]["description"], "Local lamp")
+        self.assertEqual(self.store.scoped_activity(agent_id="local"), [item for item in all_activity if item["agent_id"] == "local"])
+        self.assertEqual(self.store.scoped_activity(agent_id="remote-1", scope_id=self.l2.id), [])
+
     def test_migration_backup_is_idempotent_and_disabled_scope_pauses_hosts(self):
         self.assertTrue((Path(self.tmp.name) / "before-scopes.sqlite3").exists())
         self.store.migrate_scoped(self.l2, Path(self.tmp.name) / "second.sqlite3")

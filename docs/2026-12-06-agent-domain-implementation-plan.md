@@ -57,10 +57,10 @@
 - `GET /api/overview`: agent summaries and latest activity across all scopes, with agent/scope labels and no inventory payload.
 - `/api/probes/stream?agent_id=...&scope_id=...`: validate both IDs and filter before forwarding events.
 
-- [ ] Add HTTP/store tests for known local agent, unknown agent, foreign scope, empty scopes, event attribution and global activity ordering.
-- [ ] Add SSE tests proving requests cannot receive another agent or scope's probe events.
-- [ ] Implement allowlisted responses; keep existing `/api/state` compatible during page migration.
-- [ ] Run focused API/runtime tests and commit.
+- [x] Add HTTP/store tests for known local agent, unknown agent, foreign scope, empty scopes, event attribution and global activity ordering.
+- [x] Add SSE tests proving requests cannot receive another agent or scope's probe events.
+- [x] Implement allowlisted responses; keep existing `/api/state` compatible during page migration.
+- [x] Run focused API/runtime tests and commit.
 
 ### Task 3: Agent directory and detail shell
 

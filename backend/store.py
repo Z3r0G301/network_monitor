@@ -530,6 +530,45 @@ class HostStore:
                 event["timestamp_iso"] = utc_iso(event["timestamp"])
             return result
 
+    def scoped_activity(self, agent_id=None, scope_id=None, limit=100):
+        """Returns newest scoped events with their owning agent and scope labels."""
+        try:
+            limit = max(1, min(500, int(limit)))
+        except (TypeError, ValueError, OverflowError):
+            limit = 100
+        if scope_id is not None and not isinstance(scope_id, str):
+            return []
+        if agent_id is not None and not isinstance(agent_id, str):
+            return []
+        with self.lock:
+            tables = {row[0] for row in self.db.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('scope_scopes','scoped_events','scoped_hosts')"
+            )}
+            if tables != {"scope_scopes", "scoped_events", "scoped_hosts"}:
+                return []
+            clauses, parameters = [], []
+            if agent_id is not None:
+                clauses.append("s.collector_id=?")
+                parameters.append(agent_id)
+            if scope_id is not None:
+                clauses.append("e.scope_id=?")
+                parameters.append(scope_id)
+            where = " WHERE " + " AND ".join(clauses) if clauses else ""
+            rows = self.db.execute(f"""
+                SELECT e.id AS event_id,e.host_id,e.scope_id,s.collector_id AS agent_id,
+                       s.slug AS scope_slug,s.name AS scope_name,e.observed_ip AS ip,
+                       h.description,e.old_status,e.new_status,e.timestamp,e.latency_ms,e.details
+                FROM scoped_events e
+                JOIN scope_scopes s ON s.scope_id=e.scope_id
+                LEFT JOIN scoped_hosts h ON h.host_id=e.host_id AND h.scope_id=e.scope_id
+                {where}
+                ORDER BY e.timestamp DESC,e.id DESC LIMIT ?
+            """, (*parameters, limit)).fetchall()
+        result = [dict(row) for row in rows]
+        for event in result:
+            event["timestamp_iso"] = utc_iso(event["timestamp"])
+        return result
+
     def scoped_scheduler_snapshot(self, scopes):
         """Returns only already-observed checks and retries for enabled scopes."""
         values = {}
