@@ -49,4 +49,16 @@ class RuntimeCoordinator:
         with self._lock:
             if getattr(job, "config_revision", None) != self._config.revision:
                 return False
-            return any(scope.id == getattr(job, "scope_id", None) and scope.enabled for scope in self._config.scopes)
+            enabled = any(
+                scope.id == getattr(job, "scope_id", None) and scope.enabled
+                for scope in self._config.scopes
+            )
+            if not enabled:
+                return False
+            host_id = getattr(job, "host_id", None)
+            if host_id is None:
+                return True
+            return self.store.assignment_is_current(
+                getattr(job, "scope_id", None), host_id, getattr(job, "ip", None),
+                getattr(job, "assignment_version", None),
+            )

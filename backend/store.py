@@ -380,6 +380,18 @@ class HostStore:
             WHERE h.host_id=?
         """, (host_id,)).fetchone()
 
+    def assignment_is_current(self, scope_id, host_id, ip, assignment_version):
+        """Returns whether a versioned job still addresses the same asset."""
+        if not all((scope_id, host_id, ip)) or assignment_version is None:
+            return False
+        with self.lock:
+            row = self.db.execute("""
+                SELECT 1 FROM scoped_addresses
+                WHERE scope_id=? AND host_id=? AND ip=? AND assignment_version=?
+                    AND unassigned_at IS NULL
+            """, (scope_id, host_id, ip, assignment_version)).fetchone()
+            return row is not None
+
     def _scoped_event(self, host_id, scope_id, ip, old, new, now, latency, details):
         self.db.execute("""
             INSERT INTO scoped_events(host_id,scope_id,observed_ip,old_status,new_status,timestamp,latency_ms,details)
@@ -397,11 +409,9 @@ class HostStore:
             scope_row = self.db.execute("SELECT enabled FROM scope_scopes WHERE scope_id=?", (scope.id,)).fetchone()
             if scope_row is None:
                 raise ValueError("scope no aplicado")
-            if not is_up:
-                return {"ip": ip, "scope_id": scope.id, "status": "UNKNOWN", "changed": False}
             address = self._scoped_active_address(scope.id, ip)
             host_id = address["host_id"] if address else None
-            if mac:
+            if is_up and mac:
                 shared = self.db.execute("""
                     SELECT 1 FROM scoped_hosts h JOIN scoped_addresses a ON a.host_id=h.host_id
                     WHERE h.scope_id=? AND h.mac=? AND a.unassigned_at IS NULL AND a.ip<>? LIMIT 1
@@ -421,21 +431,68 @@ class HostStore:
                         self.db.execute("INSERT INTO scoped_addresses(host_id,scope_id,ip,assigned_at,unassigned_at,assignment_version) VALUES (?,?,?,?,NULL,1)", (host_id, scope.id, ip, now))
                 elif not host_id:
                     host_id = self._create_scoped_host(scope, "scope_ip_provisional" if shared else "mac", ip if shared else mac, None if shared else mac, ip, now)
-            elif not host_id:
+            elif is_up and not host_id:
                 kind = "scope_ip" if scope.mode == "l3" else "scope_ip_provisional"
                 host_id = self._create_scoped_host(scope, kind, ip, None, ip, now)
+            if not host_id:
+                return {"ip": ip, "scope_id": scope.id, "status": "UNKNOWN", "changed": False}
             row = self._scoped_host_row(host_id)
-            previous = row["status"]
+            current = row["status"]
+            created = row["created_at"] == now
+            check = self.db.execute("""
+                SELECT * FROM scoped_checks WHERE host_id=? AND method=? AND target=?
+            """, (host_id, method, target)).fetchone()
+            previous = check["status"] if check else "UNKNOWN"
+            failures = 0 if is_up else ((check["fail_count"] if check else 0) + 1)
+            if is_up:
+                method_status = "UP"
+            elif failures >= self.down_confirmations:
+                method_status = "DOWN"
+            elif previous in ("UP", "RETRYING"):
+                method_status = "RETRYING"
+            else:
+                method_status = previous
             self.db.execute("""
                 INSERT INTO scoped_checks(host_id,method,target,status,last_probe,last_success,last_failure,latency_ms,fail_count)
-                VALUES (?, ?, ?, 'UP', ?, ?, NULL, ?, 0)
-                ON CONFLICT(host_id,method,target) DO UPDATE SET status='UP',last_probe=excluded.last_probe,
-                    last_success=excluded.last_success,latency_ms=excluded.latency_ms,fail_count=0
-            """, (host_id, method, target, now, now, latency_ms))
-            self.db.execute("UPDATE scoped_hosts SET status='UP',monitoring_state=?,last_probe=?,last_up=?,last_activity=?,latency_ms=? WHERE host_id=?", ("ACTIVE" if scope_row["enabled"] else "PAUSED", now, now, now, latency_ms, host_id))
-            self._scoped_event(host_id, scope.id, ip, previous if row["created_at"] != now else None, "UP", now, latency_ms, f"{method} response")
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(host_id,method,target) DO UPDATE SET status=excluded.status,last_probe=excluded.last_probe,
+                    last_success=CASE WHEN excluded.last_success IS NULL THEN scoped_checks.last_success ELSE excluded.last_success END,
+                    last_failure=CASE WHEN excluded.last_failure IS NULL THEN scoped_checks.last_failure ELSE excluded.last_failure END,
+                    latency_ms=excluded.latency_ms,fail_count=excluded.fail_count
+            """, (host_id, method, target, method_status, now, now if is_up else None,
+                  None if is_up else now, latency_ms if is_up else None, failures))
+            method_changed = previous != method_status
+            if created:
+                self._scoped_event(host_id, scope.id, ip, None, "UP", now, latency_ms, f"first {method} response")
+            elif previous == "UNKNOWN" and is_up:
+                self._scoped_event(host_id, scope.id, ip, None, "UP", now, latency_ms, f"method discovered: {method}")
+            elif method_changed:
+                detail = (f"{method} method restored" if is_up else
+                          (f"{method} retry {failures}/{self.down_confirmations - 1}"
+                           if method_status == "RETRYING" else f"{method} method failed"))
+                self._scoped_event(host_id, scope.id, ip, previous, method_status, now, latency_ms, detail)
+            known = self.db.execute("""
+                SELECT COUNT(*) FROM scoped_checks WHERE host_id=? AND last_success IS NOT NULL
+            """, (host_id,)).fetchone()[0]
+            any_up = self.db.execute("SELECT 1 FROM scoped_checks WHERE host_id=? AND status='UP' LIMIT 1", (host_id,)).fetchone() is not None
+            any_retrying = self.db.execute("SELECT 1 FROM scoped_checks WHERE host_id=? AND status='RETRYING' LIMIT 1", (host_id,)).fetchone() is not None
+            status = "UP" if any_up else ("RETRYING" if any_retrying else ("DOWN" if known else current))
+            host_changed = current != status
+            activity = row["last_activity"]
+            if host_changed:
+                self._scoped_event(host_id, scope.id, ip, current, status, now, latency_ms, f"host status via {method}")
+                if (status == "DOWN" and current != "DOWN") or (current == "DOWN" and status == "UP"):
+                    activity = now
+            self.db.execute("""
+                UPDATE scoped_hosts SET status=?,monitoring_state=?,last_probe=?,
+                    last_up=CASE WHEN ? THEN ? ELSE last_up END,last_activity=?,
+                    latency_ms=? WHERE host_id=?
+            """, (status, "ACTIVE" if scope_row["enabled"] else "PAUSED", now, is_up, now,
+                  activity, latency_ms if is_up else row["latency_ms"], host_id))
             self.db.commit()
-            return self._scoped_host_dict(self._scoped_host_row(host_id))
+            result = self._scoped_host_dict(self._scoped_host_row(host_id))
+            result["changed"] = method_changed or host_changed
+            return result
 
     def set_scoped_description(self, host_id, description, now=None):
         """Updates metadata by stable host identifier, never by IP."""
@@ -454,7 +511,7 @@ class HostStore:
         host = dict(row)
         for key in ("last_probe", "last_up", "last_activity", "created_at"):
             host[key + "_iso"] = utc_iso(host[key])
-        host["methods"] = [dict(method) for method in self.db.execute("SELECT method AS name,target,status,last_probe,last_success,last_failure,latency_ms,fail_count FROM scoped_checks WHERE host_id=? ORDER BY method,target", (host["host_id"],)).fetchall()]
+        host["methods"] = [dict(method) for method in self.db.execute("SELECT method AS name,target,status,last_probe,last_success,last_failure,latency_ms,fail_count FROM scoped_checks WHERE host_id=? AND last_success IS NOT NULL ORDER BY method,target", (host["host_id"],)).fetchall()]
         return host
 
     def _scoped_active_hosts(self, scope_id, now=None):

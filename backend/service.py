@@ -4,8 +4,9 @@ from collections import deque
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from uuid import uuid4
 
-from .probes import arping_host, lookup_mac, ping_host, tcp_connect_host
+from .probes import ProbeResult, arping_host, ping_host, route_for_destination, tcp_connect_host
 from .scheduler import MultiScopeScheduler, PrioritizedProbeScheduler
 from .store import utc_iso
 
@@ -24,6 +25,7 @@ class MonitorService:
         self._last_probe_activity_at = None
         self._last_error = None
         self._probe_sequence = 0
+        self._boot_id = str(uuid4())
         self._probe_events = deque(maxlen=512)
         self._probe_records = {}
         self._probe_condition = threading.Condition(self._status_lock)
@@ -125,33 +127,38 @@ class MonitorService:
                 "recent_probes": recent,
             }
 
-    def _probe(self, method, ip, target, runner, reason="steady"):
+    def _probe(self, method, ip, target, runner, reason="steady", provenance=None):
         """Ejecuta una sonda y publica su ciclo de vida efímero."""
         started = time.time()
+        provenance = dict(provenance or {})
         with self._probe_condition:
             self._last_probe_activity_at = started
             self._probe_sequence += 1
             event_id = self._probe_sequence
             probe_id = f"local-{self._cycle_id}-{event_id}"
-            record = {"probe_id": probe_id, "ip": ip, "host_id": ip, "method": method, "port": str(target) if method == "tcp" else None, "target": str(target), "reason": reason, "attempt": 1, "started_at": started, "finished_at": None, "success": None, "latency_ms": None}
+            record = {"probe_id": probe_id, "ip": ip, "host_id": ip, "method": method, "port": str(target) if method == "tcp" else None, "target": str(target), "reason": reason, "attempt": 1, "started_at": started, "finished_at": None, "success": None, "latency_ms": None, "failure_kind": None, **provenance}
             self._probe_records[probe_id] = record
-            self._probe_events.append({"event_id": event_id, "sequence": event_id, "type": "probe_started", "agent_id": "local", "cycle_id": self._cycle_id, **record})
+            self._probe_events.append({"event_id": event_id, "sequence": event_id, "type": "probe_started", "agent_id": provenance.get("collector_id", "local"), "cycle_id": self._cycle_id, **record})
             self._probe_condition.notify_all()
         try:
             result = runner()
-            success = bool(result[0])
-            latency = result[1] if len(result) > 1 else None
+            if isinstance(result, ProbeResult):
+                success, latency, failure_kind = result.success, result.latency_ms, result.failure_kind
+            else:
+                success = bool(result[0])
+                latency = result[1] if len(result) > 1 else None
+                failure_kind = None
             return result
         except Exception:
-            success, latency = False, None
+            success, latency, failure_kind = False, None, "collector_error"
             raise
         finally:
             finished = time.time()
             with self._probe_condition:
                 self._last_probe_activity_at = finished
-                record.update({"finished_at": finished, "success": success, "latency_ms": latency})
+                record.update({"finished_at": finished, "success": success, "latency_ms": latency, "failure_kind": failure_kind})
                 self._probe_sequence += 1
-                self._probe_events.append({"event_id": self._probe_sequence, "sequence": self._probe_sequence, "type": "probe_finished", "agent_id": "local", "cycle_id": self._cycle_id, **record})
+                self._probe_events.append({"event_id": self._probe_sequence, "sequence": self._probe_sequence, "type": "probe_finished", "agent_id": provenance.get("collector_id", "local"), "cycle_id": self._cycle_id, **record})
                 self._probe_condition.notify_all()
 
     def probe_events_since(self, cursor=0, timeout=1.0):
@@ -203,6 +210,64 @@ class MonitorService:
             else:
                 self.store.record_probe(job.ip, False, None, segment=str(self.config.network), method="icmp")
         return job
+
+    def execute_scoped(self, job, scope, coordinator=None):
+        """Executes a scoped job, persisting only accepted destination evidence."""
+        if job.scope_id != scope.id:
+            raise ValueError("scope del job no coincide")
+        if job.method not in scope.methods:
+            raise ValueError("método no permitido por el scope")
+        provenance = {
+            "scope_id": scope.id,
+            "collector_id": scope.collector_id,
+            "boot_id": self._boot_id,
+            "host_id": job.host_id,
+            "config_revision": job.config_revision,
+            "assignment_version": job.assignment_version,
+            "job_sequence": job.sequence,
+        }
+        route = route_for_destination(job.ip)
+        valid_l2_route = route and route.direct and route.device == scope.interface
+        if route is None or (scope.mode == "l2" and not valid_l2_route):
+            result = self._probe(
+                job.method, job.ip, job.target,
+                lambda: ProbeResult(False, None, "collector_error"), job.reason, provenance,
+            )
+            return result
+        if job.method == "icmp":
+            result = self._probe(
+                "icmp", job.ip, job.ip,
+                lambda: ProbeResult(*ping_host(job.ip, scope.profile.timeout_seconds)),
+                job.reason, provenance,
+            )
+        elif job.method == "arp":
+            if scope.mode != "l2":
+                raise ValueError("ARP no permitido en L3")
+            def arp_result():
+                up, latency, mac = arping_host(job.ip, scope.interface, scope.profile.timeout_seconds)
+                return ProbeResult(up, latency, mac=mac)
+            result = self._probe(
+                "arp", job.ip, job.ip,
+                arp_result,
+                job.reason, provenance,
+            )
+        elif job.method == "tcp":
+            result = self._probe(
+                "tcp", job.ip, job.target,
+                lambda: ProbeResult(*tcp_connect_host(job.ip, job.target, scope.profile.timeout_seconds)),
+                job.reason, provenance,
+            )
+        else:
+            raise ValueError("método no soportado")
+        if result.failure_kind is not None:
+            return result
+        if coordinator is None:
+            return ProbeResult(result.success, result.latency_ms, "unaccepted_result", result.mac)
+        if not coordinator.accept_result(job):
+            return ProbeResult(result.success, result.latency_ms, "stale_result", result.mac)
+        self.store.record_observation(scope, job.ip, job.method, result.success, mac=result.mac,
+                                      target=job.target, latency_ms=result.latency_ms)
+        return result
 
     def _run_once(self):
         """Ejecuta únicamente jobs vencidos con un presupuesto global."""

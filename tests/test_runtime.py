@@ -2,6 +2,7 @@
 
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 from uuid import uuid4
 
@@ -10,6 +11,10 @@ from backend.store import HostStore
 from backend.config import RuntimeConfig
 from backend.admin import AdminStore
 from backend.runtime import RuntimeCoordinator
+from backend.scheduler import ScopedProbeJob
+from backend.config import MonitorConfig
+from backend.service import MonitorService
+from backend.probes import ProbeResult, RouteInfo, route_for_destination
 
 
 PROFILE = {
@@ -115,4 +120,121 @@ class ScopedStoreTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             admin.mark_config_applied(999)
         admin.close()
+
+    def test_l3_icmp_never_looks_up_or_persists_mac(self):
+        service = MonitorService(self.store, MonitorConfig())
+        admin = AdminStore(Path(self.tmp.name) / "l3-admin.sqlite3")
+        coordinator = RuntimeCoordinator(self.store, admin, RuntimeConfig(2, (self.l2, self.l3), 8, 900))
+        job = ScopedProbeJob(self.l3.id, "local", None, "198.51.100.4", "icmp", "198.51.100.4", "discovery", 2, None, 1)
+        with (patch("backend.service.route_for_destination", return_value=RouteInfo("eth0", "198.51.100.1")),
+              patch("backend.service.ping_host", return_value=(True, 1.5))):
+            result = service.execute_scoped(job, self.l3, coordinator)
+        self.assertEqual(result, ProbeResult(True, 1.5))
+        self.assertIsNone(self.store.active_hosts(self.l3.id)[0]["mac"])
+        admin.close()
+
+    def test_l2_indirect_route_becomes_collector_error_without_host_observation(self):
+        service = MonitorService(self.store, MonitorConfig())
+        job = ScopedProbeJob(self.l2.id, "local", None, "192.0.2.4", "icmp", "192.0.2.4", "discovery", 2, None, 1)
+
+        with patch("backend.service.route_for_destination", return_value=RouteInfo("eth0", "192.0.2.1")):
+            result = service.execute_scoped(job, self.l2)
+
+        self.assertEqual(result, ProbeResult(False, None, "collector_error"))
+        self.assertEqual(self.store.active_hosts(self.l2.id), [])
+
+    def test_l2_direct_arp_persists_the_single_response_mac(self):
+        service = MonitorService(self.store, MonitorConfig())
+        admin = AdminStore(Path(self.tmp.name) / "l2-admin.sqlite3")
+        coordinator = RuntimeCoordinator(self.store, admin, RuntimeConfig(2, (self.l2, self.l3), 8, 900))
+        job = ScopedProbeJob(self.l2.id, "local", None, "192.0.2.4", "arp", "192.0.2.4", "discovery", 2, None, 1)
+
+        with (patch("backend.service.route_for_destination", return_value=RouteInfo("eth0", None)),
+              patch("backend.service.arping_host", side_effect=[(True, 1.25, "aa:bb:cc:dd:ee:04")])):
+            result = service.execute_scoped(job, self.l2, coordinator)
+
+        self.assertEqual(result, ProbeResult(True, 1.25, mac="aa:bb:cc:dd:ee:04"))
+        self.assertEqual(self.store.active_hosts(self.l2.id)[0]["mac"], "aa:bb:cc:dd:ee:04")
+        admin.close()
+
+    def test_scoped_success_without_coordinator_is_not_persisted(self):
+        service = MonitorService(self.store, MonitorConfig())
+        job = ScopedProbeJob(self.l3.id, "local", None, "198.51.100.9", "icmp", "198.51.100.9", "discovery", 2, None, 1)
+
+        with (patch("backend.service.route_for_destination", return_value=RouteInfo("eth0", "198.51.100.1")),
+              patch("backend.service.ping_host", return_value=(True, 1.5))):
+            result = service.execute_scoped(job, self.l3)
+
+        self.assertEqual(result, ProbeResult(True, 1.5, "unaccepted_result"))
+        self.assertEqual(self.store.active_hosts(self.l3.id), [])
+
+    def test_shared_l2_mac_stays_as_two_unmerged_hosts(self):
+        first = self.store.record_observation(
+            self.l2, "192.0.2.5", "arp", True, mac="aa:bb:cc:dd:ee:05", now=100,
+        )
+        second = self.store.record_observation(
+            self.l2, "192.0.2.6", "arp", True, mac="aa:bb:cc:dd:ee:05", now=101,
+        )
+
+        self.assertNotEqual(first["host_id"], second["host_id"])
+        self.assertIsNone(second["mac"])
+
+    def test_scoped_known_method_confirms_down_after_retries(self):
+        self.store.record_observation(self.l3, "198.51.100.6", "tcp", True, target="443", now=100)
+        first = self.store.record_observation(self.l3, "198.51.100.6", "tcp", False, target="443", now=101)
+        second = self.store.record_observation(self.l3, "198.51.100.6", "tcp", False, target="443", now=102)
+        third = self.store.record_observation(self.l3, "198.51.100.6", "tcp", False, target="443", now=103)
+
+        self.assertEqual((first["status"], second["status"], third["status"]), ("RETRYING", "RETRYING", "DOWN"))
+        self.assertEqual(self.store.active_hosts(self.l3.id)[0]["last_activity"], 103)
+
+    def test_reassigned_address_rejects_a_stale_scoped_job(self):
+        admin = AdminStore(Path(self.tmp.name) / "assignment-admin.sqlite3")
+        coordinator = RuntimeCoordinator(self.store, admin, RuntimeConfig(2, (self.l2, self.l3), 8, 900))
+        host = self.store.record_observation(
+            self.l2, "192.0.2.7", "arp", True, mac="aa:bb:cc:dd:ee:07", now=100,
+        )
+        stale_job = ScopedProbeJob(
+            self.l2.id, "local", host["host_id"], "192.0.2.7", "icmp", "192.0.2.7",
+            "steady", 2, host["assignment_version"], 1,
+        )
+        with self.store.lock:
+            self.store.db.execute(
+                "UPDATE scoped_addresses SET assignment_version=2 WHERE host_id=? AND unassigned_at IS NULL",
+                (host["host_id"],),
+            )
+            self.store.db.commit()
+
+        self.assertFalse(coordinator.accept_result(stale_job))
+        admin.close()
+
+    def test_scoped_probe_events_include_scope_and_version_provenance(self):
+        service = MonitorService(self.store, MonitorConfig())
+        admin = AdminStore(Path(self.tmp.name) / "events-admin.sqlite3")
+        coordinator = RuntimeCoordinator(self.store, admin, RuntimeConfig(2, (self.l2, self.l3), 8, 900))
+        job = ScopedProbeJob(self.l3.id, "local", None, "198.51.100.5", "icmp", "198.51.100.5", "discovery", 2, None, 11)
+
+        with (patch("backend.service.route_for_destination", return_value=RouteInfo("eth0", "198.51.100.1")),
+              patch("backend.service.ping_host", return_value=(True, 2.5))):
+            service.execute_scoped(job, self.l3, coordinator)
+
+        events = service.probe_events_since(0)
+        self.assertEqual([event["type"] for event in events], ["probe_started", "probe_finished"])
+        for event in events:
+            self.assertEqual(event["scope_id"], self.l3.id)
+            self.assertEqual(event["collector_id"], "local")
+            self.assertEqual(event["config_revision"], 2)
+            self.assertIsNone(event["assignment_version"])
+            self.assertIsNone(event["host_id"])
+            self.assertTrue(event["boot_id"])
+        admin.close()
+
+    def test_route_lookup_exposes_device_and_directness_for_l2_validation(self):
+        response = __import__("subprocess").CompletedProcess(
+            ["ip"], 0, '[{"dst":"192.0.2.10","dev":"eth0","gateway":"192.0.2.1"}]', "",
+        )
+        with patch("backend.probes.subprocess.run", return_value=response):
+            route = route_for_destination("192.0.2.10")
+        self.assertEqual(route.device, "eth0")
+        self.assertFalse(route.direct)
 
