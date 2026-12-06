@@ -351,6 +351,18 @@ class AuthHTTPTests(unittest.TestCase):
         self.assertTrue(json.loads(body)["applied"])
         self.coordinator.apply.assert_called_once()
 
+    def test_scope_configuration_rejects_unenrolled_collector_before_persisting_or_applying(self):
+        cookie,csrf,_=self.login()
+        remote_scope={**self.scope.public_dict(),"collector_id":"remote-1"}
+        before=self.admin.snapshot()["desired_revision"]
+        status,_,body=self.request("PUT","/api/config/scopes",{
+            "scopes":[remote_scope],"global_workers":48,"retention_seconds":900,
+        },{"Content-Type":"application/json","Cookie":cookie,"Origin":self.origin,"X-CSRF-Token":csrf})
+        self.assertEqual(status,400)
+        self.assertIn(b"only the local collector",body)
+        self.assertEqual(self.admin.snapshot()["desired_revision"],before)
+        self.coordinator.apply.assert_not_called()
+
     def test_scope_validation_returns_a_field_level_reason(self):
         payload=self.runtime.public_snapshot()
         payload["scopes"][0]["methods"].append("arp")
