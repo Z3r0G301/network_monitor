@@ -118,4 +118,4 @@
 - [x] Run `python3 -m unittest discover -s tests -v`.
 - [x] Run `node --test tests/test_queries.js tests/test_agents.js tests/test_settings.js tests/test_auth_ui.js tests/test_topology.js`.
 - [x] Run Python/JavaScript syntax checks and `git diff --check`; verify no new probes/config activation were executed.
-- [ ] Request a read-only independent audit, address required findings with tests, and commit the final result.
+- [x] Request a read-only independent audit, address required findings with tests, and commit the final result.
