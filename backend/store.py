@@ -6,6 +6,7 @@ import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from uuid import uuid4
 
 from .probes import normalize_mac
 
@@ -29,6 +30,7 @@ class HostStore:
         self.db = sqlite3.connect(self.db_path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.lock = threading.RLock()
+        self._scoped_migrating = False
         self._initialize_schema()
 
     def _initialize_schema(self):
@@ -194,18 +196,279 @@ class HostStore:
                 method[key + "_iso"] = utc_iso(method[key])
         return host
 
-    def active_hosts(self, now=None):
+    def active_hosts(self, scope_id=None, now=None):
         """Devuelve hosts activos ordenados por última actualización."""
+        if isinstance(scope_id, (int, float)) and now is None:
+            now, scope_id = scope_id, None
+        if scope_id is not None:
+            return self._scoped_active_hosts(scope_id, now)
         now = time.time() if now is None else float(now)
         with self.lock:
             self._archive_expired(now)
             self.db.commit()
             return [self._host_dict(row) for row in self.db.execute("SELECT * FROM hosts WHERE archived_at IS NULL ORDER BY last_activity DESC,ip ASC").fetchall()]
 
-    def events(self, limit=100):
+    def events(self, scope_id=None, limit=100):
         """Devuelve eventos globales más recientes primero."""
+        if isinstance(scope_id, int):
+            limit, scope_id = scope_id, None
+        if scope_id is not None:
+            return self._scoped_events(scope_id, limit)
         with self.lock:
             result = [dict(row) for row in self.db.execute("SELECT id,ip,identity_key,old_status,new_status,timestamp,latency_ms,details FROM events ORDER BY timestamp DESC,id DESC LIMIT ?", (limit,)).fetchall()]
+            for event in result:
+                event["timestamp_iso"] = utc_iso(event["timestamp"])
+            return result
+
+    # Scoped persistence is deliberately additive while legacy monitor callers
+    # still use the original tables. Later runtime tasks switch those callers
+    # atomically after this migration has been verified.
+    def _ensure_scoped_schema(self):
+        self.db.executescript("""
+        PRAGMA foreign_keys=ON;
+        CREATE TABLE IF NOT EXISTS scope_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS scope_scopes (
+            scope_id TEXT PRIMARY KEY, slug TEXT NOT NULL, name TEXT NOT NULL,
+            cidr TEXT NOT NULL, mode TEXT NOT NULL, collector_id TEXT NOT NULL,
+            interface TEXT, enabled INTEGER NOT NULL, revision INTEGER NOT NULL,
+            profile_json TEXT NOT NULL, applied_at REAL NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS scoped_hosts (
+            host_id TEXT PRIMARY KEY, scope_id TEXT NOT NULL REFERENCES scope_scopes(scope_id),
+            identity_kind TEXT NOT NULL, identity_value TEXT NOT NULL, mac TEXT,
+            description TEXT, status TEXT NOT NULL, monitoring_state TEXT NOT NULL,
+            last_probe REAL, last_up REAL, last_activity REAL NOT NULL,
+            latency_ms REAL, created_at REAL NOT NULL,
+            UNIQUE(scope_id, identity_kind, identity_value)
+        );
+        CREATE TABLE IF NOT EXISTS scoped_addresses (
+            address_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            host_id TEXT NOT NULL REFERENCES scoped_hosts(host_id),
+            scope_id TEXT NOT NULL REFERENCES scope_scopes(scope_id), ip TEXT NOT NULL,
+            assigned_at REAL NOT NULL, unassigned_at REAL,
+            assignment_version INTEGER NOT NULL
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS scoped_current_address
+            ON scoped_addresses(scope_id, ip) WHERE unassigned_at IS NULL;
+        CREATE TABLE IF NOT EXISTS scoped_checks (
+            host_id TEXT NOT NULL REFERENCES scoped_hosts(host_id), method TEXT NOT NULL,
+            target TEXT NOT NULL, status TEXT NOT NULL, last_probe REAL,
+            last_success REAL, last_failure REAL, latency_ms REAL, fail_count INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY(host_id, method, target)
+        );
+        CREATE TABLE IF NOT EXISTS scoped_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, host_id TEXT REFERENCES scoped_hosts(host_id),
+            scope_id TEXT NOT NULL REFERENCES scope_scopes(scope_id), observed_ip TEXT NOT NULL,
+            old_status TEXT, new_status TEXT NOT NULL, timestamp REAL NOT NULL,
+            latency_ms REAL, details TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS scoped_events_scope_time
+            ON scoped_events(scope_id, timestamp DESC, id DESC);
+        """)
+
+    def _upsert_scope(self, scope, revision, now):
+        import json
+        self.db.execute("""
+            INSERT INTO scope_scopes(scope_id,slug,name,cidr,mode,collector_id,interface,enabled,revision,profile_json,applied_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(scope_id) DO UPDATE SET slug=excluded.slug,name=excluded.name,
+                cidr=excluded.cidr,mode=excluded.mode,collector_id=excluded.collector_id,
+                interface=excluded.interface,enabled=excluded.enabled,revision=excluded.revision,
+                profile_json=excluded.profile_json,applied_at=excluded.applied_at
+        """, (scope.id, scope.slug, scope.name, str(scope.network), scope.mode,
+              scope.collector_id, scope.interface, int(scope.enabled), revision,
+              json.dumps(scope.profile.public_dict(), sort_keys=True), now))
+        if not scope.enabled:
+            self.db.execute("UPDATE scoped_hosts SET monitoring_state='PAUSED' WHERE scope_id=?", (scope.id,))
+        else:
+            self.db.execute("UPDATE scoped_hosts SET monitoring_state='ACTIVE' WHERE scope_id=?", (scope.id,))
+
+    def migrate_scoped(self, bootstrap_scope, backup_path=None):
+        """Creates a backed-up, idempotent scoped view of legacy observations."""
+        with self.lock:
+            if self._scoped_migrating:
+                raise RuntimeError("migración de scopes en curso")
+            self._scoped_migrating = True
+            try:
+                if backup_path:
+                    target = sqlite3.connect(str(backup_path))
+                    try:
+                        self.db.backup(target)
+                    finally:
+                        target.close()
+                self.db.execute("BEGIN IMMEDIATE")
+                self._ensure_scoped_schema()
+                self._upsert_scope(bootstrap_scope, 1, time.time())
+                migrated = self.db.execute("SELECT value FROM scope_metadata WHERE key='scoped_schema_version'").fetchone()
+                if migrated is None:
+                    mappings = {}
+                    for row in self.db.execute("SELECT * FROM hosts ORDER BY ip").fetchall():
+                        mac = normalize_mac(row["mac"])
+                        kind, value = ("mac", mac) if mac else ("scope_ip", row["ip"])
+                        host_id = str(uuid4())
+                        self.db.execute("""
+                            INSERT INTO scoped_hosts(host_id,scope_id,identity_kind,identity_value,mac,description,status,monitoring_state,last_probe,last_up,last_activity,latency_ms,created_at)
+                            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+                        """, (host_id, bootstrap_scope.id, kind, value, mac, row["description"],
+                              row["status"], "ACTIVE", row["last_probe"], row["last_up"],
+                              row["last_activity"], row["latency_ms"], row["last_activity"]))
+                        self.db.execute("""
+                            INSERT INTO scoped_addresses(host_id,scope_id,ip,assigned_at,unassigned_at,assignment_version)
+                            VALUES (?,?,?,?,?,1)
+                        """, (host_id, bootstrap_scope.id, row["ip"], row["last_activity"], row["archived_at"]))
+                        mappings[row["identity_key"] or row["ip"]] = host_id
+                    for event in self.db.execute("SELECT * FROM events ORDER BY id").fetchall():
+                        host_id = mappings.get(event["identity_key"] or event["ip"])
+                        self.db.execute("""
+                            INSERT INTO scoped_events(host_id,scope_id,observed_ip,old_status,new_status,timestamp,latency_ms,details)
+                            VALUES (?,?,?,?,?,?,?,?)
+                        """, (host_id, bootstrap_scope.id, event["ip"], event["old_status"],
+                              event["new_status"], event["timestamp"], event["latency_ms"],
+                              event["details"] or "legacy event"))
+                    self.db.execute("INSERT INTO scope_metadata(key,value) VALUES ('scoped_schema_version','1')")
+                self.db.commit()
+            except BaseException:
+                self.db.rollback()
+                raise
+            finally:
+                self._scoped_migrating = False
+
+    def apply_scopes(self, scopes, revision):
+        """Persists the applied scope list and pauses scopes no longer enabled."""
+        with self.lock:
+            self._ensure_scoped_schema()
+            now = time.time()
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                received = {scope.id for scope in scopes}
+                for scope in scopes:
+                    self._upsert_scope(scope, revision, now)
+                if received:
+                    placeholders = ",".join("?" for _ in received)
+                    self.db.execute(f"UPDATE scope_scopes SET enabled=0,revision=?,applied_at=? WHERE scope_id NOT IN ({placeholders})", (revision, now, *received))
+                    self.db.execute(f"UPDATE scoped_hosts SET monitoring_state='PAUSED' WHERE scope_id NOT IN ({placeholders})", tuple(received))
+                self.db.commit()
+            except BaseException:
+                self.db.rollback()
+                raise
+
+    def _scoped_active_address(self, scope_id, ip):
+        return self.db.execute("""
+            SELECT a.*,h.* FROM scoped_addresses a JOIN scoped_hosts h ON h.host_id=a.host_id
+            WHERE a.scope_id=? AND a.ip=? AND a.unassigned_at IS NULL
+        """, (scope_id, ip)).fetchone()
+
+    def _close_address(self, row, now):
+        self.db.execute("UPDATE scoped_addresses SET unassigned_at=? WHERE address_id=?", (now, row["address_id"]))
+
+    def _create_scoped_host(self, scope, kind, value, mac, ip, now):
+        host_id = str(uuid4())
+        self.db.execute("""
+            INSERT INTO scoped_hosts(host_id,scope_id,identity_kind,identity_value,mac,description,status,monitoring_state,last_probe,last_up,last_activity,latency_ms,created_at)
+            VALUES (?,?,?,?,?,NULL,'UP','ACTIVE',?,?,?,NULL,?)
+        """, (host_id, scope.id, kind, value, mac, now, now, now, now))
+        self.db.execute("""
+            INSERT INTO scoped_addresses(host_id,scope_id,ip,assigned_at,unassigned_at,assignment_version)
+            VALUES (?,?,?,?,NULL,1)
+        """, (host_id, scope.id, ip, now))
+        return host_id
+
+    def _scoped_host_row(self, host_id):
+        return self.db.execute("""
+            SELECT h.*,a.ip,a.assignment_version FROM scoped_hosts h
+            LEFT JOIN scoped_addresses a ON a.host_id=h.host_id AND a.unassigned_at IS NULL
+            WHERE h.host_id=?
+        """, (host_id,)).fetchone()
+
+    def _scoped_event(self, host_id, scope_id, ip, old, new, now, latency, details):
+        self.db.execute("""
+            INSERT INTO scoped_events(host_id,scope_id,observed_ip,old_status,new_status,timestamp,latency_ms,details)
+            VALUES (?,?,?,?,?,?,?,?)
+        """, (host_id, scope_id, ip, old, new, now, latency, details))
+
+    def record_observation(self, scope, ip, method, is_up, *, mac=None, target=None, latency_ms=None, now=None):
+        """Records one scoped observation without treating IP or MAC as global."""
+        now = time.time() if now is None else float(now)
+        mac = normalize_mac(mac) if scope.mode == "l2" and method == "arp" else None
+        target = str(target if target is not None else ip)
+        with self.lock:
+            if self._scoped_migrating:
+                raise RuntimeError("migración de scopes en curso")
+            scope_row = self.db.execute("SELECT enabled FROM scope_scopes WHERE scope_id=?", (scope.id,)).fetchone()
+            if scope_row is None:
+                raise ValueError("scope no aplicado")
+            if not is_up:
+                return {"ip": ip, "scope_id": scope.id, "status": "UNKNOWN", "changed": False}
+            address = self._scoped_active_address(scope.id, ip)
+            host_id = address["host_id"] if address else None
+            if mac:
+                shared = self.db.execute("""
+                    SELECT 1 FROM scoped_hosts h JOIN scoped_addresses a ON a.host_id=h.host_id
+                    WHERE h.scope_id=? AND h.mac=? AND a.unassigned_at IS NULL AND a.ip<>? LIMIT 1
+                """, (scope.id, mac, ip)).fetchone() is not None
+                mac_host = None if shared else self.db.execute("SELECT * FROM scoped_hosts WHERE scope_id=? AND identity_kind='mac' AND identity_value=?", (scope.id, mac)).fetchone()
+                if address and address["mac"] not in (None, mac):
+                    self._close_address(address, now)
+                    address = None
+                    host_id = None
+                if not shared and address and address["identity_kind"] == "scope_ip_provisional":
+                    self.db.execute("UPDATE scoped_hosts SET identity_kind='mac',identity_value=?,mac=? WHERE host_id=?", (mac, mac, address["host_id"]))
+                    host_id = address["host_id"]
+                elif not shared and mac_host:
+                    host_id = mac_host["host_id"]
+                    self.db.execute("UPDATE scoped_addresses SET unassigned_at=? WHERE host_id=? AND unassigned_at IS NULL AND ip<>?", (now, host_id, ip))
+                    if not address:
+                        self.db.execute("INSERT INTO scoped_addresses(host_id,scope_id,ip,assigned_at,unassigned_at,assignment_version) VALUES (?,?,?,?,NULL,1)", (host_id, scope.id, ip, now))
+                elif not host_id:
+                    host_id = self._create_scoped_host(scope, "scope_ip_provisional" if shared else "mac", ip if shared else mac, None if shared else mac, ip, now)
+            elif not host_id:
+                kind = "scope_ip" if scope.mode == "l3" else "scope_ip_provisional"
+                host_id = self._create_scoped_host(scope, kind, ip, None, ip, now)
+            row = self._scoped_host_row(host_id)
+            previous = row["status"]
+            self.db.execute("""
+                INSERT INTO scoped_checks(host_id,method,target,status,last_probe,last_success,last_failure,latency_ms,fail_count)
+                VALUES (?, ?, ?, 'UP', ?, ?, NULL, ?, 0)
+                ON CONFLICT(host_id,method,target) DO UPDATE SET status='UP',last_probe=excluded.last_probe,
+                    last_success=excluded.last_success,latency_ms=excluded.latency_ms,fail_count=0
+            """, (host_id, method, target, now, now, latency_ms))
+            self.db.execute("UPDATE scoped_hosts SET status='UP',monitoring_state=?,last_probe=?,last_up=?,last_activity=?,latency_ms=? WHERE host_id=?", ("ACTIVE" if scope_row["enabled"] else "PAUSED", now, now, now, latency_ms, host_id))
+            self._scoped_event(host_id, scope.id, ip, previous if row["created_at"] != now else None, "UP", now, latency_ms, f"{method} response")
+            self.db.commit()
+            return self._scoped_host_dict(self._scoped_host_row(host_id))
+
+    def set_scoped_description(self, host_id, description, now=None):
+        """Updates metadata by stable host identifier, never by IP."""
+        value = (description or "").strip() or None
+        now = time.time() if now is None else float(now)
+        with self.lock:
+            row = self._scoped_host_row(host_id)
+            if row is None:
+                return
+            if row["description"] != value:
+                self.db.execute("UPDATE scoped_hosts SET description=?,last_activity=? WHERE host_id=?", (value, now, host_id))
+                self._scoped_event(host_id, row["scope_id"], row["ip"], "METADATA", "METADATA", now, None, "description changed")
+                self.db.commit()
+
+    def _scoped_host_dict(self, row):
+        host = dict(row)
+        for key in ("last_probe", "last_up", "last_activity", "created_at"):
+            host[key + "_iso"] = utc_iso(host[key])
+        host["methods"] = [dict(method) for method in self.db.execute("SELECT method AS name,target,status,last_probe,last_success,last_failure,latency_ms,fail_count FROM scoped_checks WHERE host_id=? ORDER BY method,target", (host["host_id"],)).fetchall()]
+        return host
+
+    def _scoped_active_hosts(self, scope_id, now=None):
+        with self.lock:
+            rows = self.db.execute("""
+                SELECT h.*,a.ip,a.assignment_version FROM scoped_hosts h
+                LEFT JOIN scoped_addresses a ON a.host_id=h.host_id AND a.unassigned_at IS NULL
+                WHERE h.scope_id=? ORDER BY h.last_activity DESC,h.host_id ASC
+            """, (scope_id,)).fetchall()
+            return [self._scoped_host_dict(row) for row in rows]
+
+    def _scoped_events(self, scope_id, limit):
+        with self.lock:
+            result = [dict(row) for row in self.db.execute("SELECT * FROM scoped_events WHERE scope_id=? ORDER BY timestamp DESC,id DESC LIMIT ?", (scope_id, limit)).fetchall()]
             for event in result:
                 event["timestamp_iso"] = utc_iso(event["timestamp"])
             return result
