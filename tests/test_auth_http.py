@@ -102,6 +102,35 @@ class AuthHTTPTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn(b"buildAgentNavigation", shell)
 
+    def test_global_monitor_and_agent_hosts_are_separate_routes(self):
+        status, _, global_page = self.request("GET", "/")
+        self.assertEqual(status, 200)
+        self.assertIn(b"/api/overview", self.request("GET", "/overview.js")[2])
+        self.assertNotIn(b"ipam-grid", global_page)
+        status, _, hosts_page = self.request("GET", f"/agents/local/hosts?scope_id={self.scope.id}")
+        self.assertEqual(status, 200)
+        self.assertIn(b"ipam-grid", hosts_page)
+        self.store.active_hosts.return_value = []
+        self.store.events.return_value = []
+        status, _, payload = self.request("GET", f"/api/agents/local/state?scope_id={self.scope.id}")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(payload)["selected_scope_id"], self.scope.id)
+        self.store.active_hosts.assert_called_with(self.scope.id)
+
+    def test_global_overview_labels_activity_across_multiple_local_scopes(self):
+        second = ScopeSpec.from_mapping({**self.scope.public_dict(), "id":str(uuid4()), "slug":"second", "name":"Second LAN", "cidr":"203.0.113.0/30"})
+        self.coordinator.config.return_value = RuntimeConfig(3, (self.scope, second), 2, 900)
+        self.store.scoped_activity.return_value = [
+            {"agent_id":"local","scope_id":second.id,"scope_name":"Second LAN","timestamp":20},
+            {"agent_id":"local","scope_id":self.scope.id,"scope_name":"Routed","timestamp":10},
+        ]
+        status, _, body = self.request("GET", "/api/overview")
+        self.assertEqual(status, 200)
+        payload = json.loads(body)
+        self.assertEqual(payload["agents"][0]["scope_count"], 2)
+        self.assertEqual([event["scope_name"] for event in payload["activity"]], ["Second LAN", "Routed"])
+        self.assertNotIn("hosts", payload)
+
     def test_agent_api_lists_local_scopes_and_rejects_unknown_agents(self):
         self.store.active_hosts.return_value = []
         self.store.events.return_value = []

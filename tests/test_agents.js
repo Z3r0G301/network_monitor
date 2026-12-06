@@ -133,6 +133,33 @@ test('agent navigation keeps the selected agent and scope on every destination',
   assert.equal(sandbox.escapeAgentShellText('<script>'),'&lt;script&gt;');
 });
 
+test('scope preference keys are isolated per agent and explicit URL choice wins',()=>{
+  const source=fs.readFileSync(path.join(__dirname,'../static/agent-context.js'),'utf8');
+  const sandbox=vm.createContext({URLSearchParams});
+  vm.runInContext(source,sandbox);
+  const data=new Map();
+  const storage={getItem:key=>data.get(key)||null,setItem:(key,value)=>data.set(key,value),removeItem:key=>data.delete(key)};
+  sandbox.saveAgentScopePreference(storage,'local','scope-a');
+  sandbox.saveAgentScopePreference(storage,'branch','scope-b');
+  assert.equal(sandbox.readAgentScopePreference(storage,'local'), 'scope-a');
+  assert.equal(sandbox.readAgentScopePreference(storage,'branch'), 'scope-b');
+  assert.equal(sandbox.readAgentScopePreference(storage,'local','scope-url'),'scope-url');
+});
+
+test('global monitor has no IPAM and renders activity with agent and scope provenance',()=>{
+  const page=fs.readFileSync(path.join(__dirname,'../static/index.html'),'utf8');
+  const hostsPage=fs.readFileSync(path.join(__dirname,'../static/agent-hosts.html'),'utf8');
+  assert.doesNotMatch(page,/ipam-grid|id="hosts"/);
+  assert.match(hostsPage,/id="ipam-grid"/);
+  const source=fs.readFileSync(path.join(__dirname,'../static/overview.js'),'utf8');
+  const sandbox=vm.createContext({encodeURIComponent});
+  vm.runInContext(source.slice(0,source.indexOf('\nrefreshOverview();')),sandbox);
+  const rows=sandbox.overviewActivityRows([{agent_id:'local',scope_id:'scope-1',scope_name:'Casa',ip:'192.0.2.7',description:'Router',new_status:'UP',timestamp:1}]);
+  assert.match(rows,/\/agents\/local\/events\?scope_id=scope-1/);
+  assert.match(rows,/Casa/);
+  assert.match(rows,/192\.0\.2\.7/);
+});
+
 test('submitting the real scope form saves the new scope disabled and preserves the running one',async()=>{
   const existing={id:'existing',slug:'local',name:'Casa',cidr:'192.0.2.0/24',mode:'l2',collector_id:'local',interface:'eth0',methods:['icmp'],enabled:true,
     probe_profile:{interval_seconds:5,timeout_seconds:1,retry_delays_seconds:[1,2],max_in_flight:48,discovery_rate_per_second:16,max_candidates:256,tcp_ports:[22]}};

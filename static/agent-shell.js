@@ -38,28 +38,29 @@ async function initializeAgentShell() {
   const summary = document.querySelector('#agent-summary');
   const viewTitle = document.querySelector('#agent-view-title');
   const viewMessage = document.querySelector('#agent-view-message');
+  if (!nav) return;
   nav.innerHTML = buildAgentNavigation(route.agentId, route.view, route.scopeId);
   try {
     const response = await fetch(`/api/agents/${encodeURIComponent(route.agentId)}`, {cache:'no-store'});
     if (!response.ok) throw new Error('No se pudo cargar el agente.');
     const payload = await response.json();
     const agent = payload.agent;
-    title.textContent = agent.display_name;
+    if (title) title.textContent = route.view === 'hosts' ? 'Hosts / IPAM' : agent.display_name;
     document.title = `${agent.display_name} · SOC Host Monitor`;
-    subtitle.textContent = agent.kind === 'local' ? 'Agente local integrado en este servidor' : 'Agente remoto';
+    if (subtitle) subtitle.textContent = agent.kind === 'local' ? 'Agente local integrado en este servidor' : 'Agente remoto';
     const enabled = payload.scopes.filter(scope => scope.enabled).length;
     const safeName = escapeAgentShellText(agent.display_name);
     const safeId = escapeAgentShellText(agent.agent_id);
     const safeHealth = escapeAgentShellText(agent.health || 'UNKNOWN');
-    summary.innerHTML = `<div class="agent-card-heading"><div class="agent-avatar" aria-hidden="true">${escapeAgentShellText(String(agent.display_name).slice(0,1).toUpperCase())}</div><div class="agent-heading-copy"><div class="eyebrow">${agent.kind === 'local' ? 'AGENTE LOCAL' : 'AGENTE REMOTO'}</div><h2>${safeName}</h2><p>Identificador <code>${safeId}</code></p></div><span class="agent-state">${safeHealth}</span></div><div class="agent-facts"><div><span>Scopes</span><b>${payload.scopes.length}</b></div><div><span>Habilitados</span><b>${enabled}</b></div><div><span>Revisión aplicada</span><b>${escapeAgentShellText(agent.applied_revision ?? '—')}</b></div><div><span>Tipo</span><b>${agent.kind === 'local' ? 'Servidor y agente' : 'Remoto'}</b></div></div>`;
+    if (summary) summary.innerHTML = `<div class="agent-card-heading"><div class="agent-avatar" aria-hidden="true">${escapeAgentShellText(String(agent.display_name).slice(0,1).toUpperCase())}</div><div class="agent-heading-copy"><div class="eyebrow">${agent.kind === 'local' ? 'AGENTE LOCAL' : 'AGENTE REMOTO'}</div><h2>${safeName}</h2><p>Identificador <code>${safeId}</code></p></div><span class="agent-state">${safeHealth}</span></div><div class="agent-facts"><div><span>Scopes</span><b>${payload.scopes.length}</b></div><div><span>Habilitados</span><b>${enabled}</b></div><div><span>Revisión aplicada</span><b>${escapeAgentShellText(agent.applied_revision ?? '—')}</b></div><div><span>Tipo</span><b>${agent.kind === 'local' ? 'Servidor y agente' : 'Remoto'}</b></div></div>`;
     const selected = AGENT_VIEWS.find(item => item.key === route.view) || AGENT_VIEWS[0];
-    viewTitle.textContent = selected.label;
-    viewMessage.textContent = selected.key === 'overview' ? 'Estado del agente y resumen de sus redes.' : `La vista ${selected.label} se carga dentro del contexto de este agente.`;
+    if (viewTitle) viewTitle.textContent = selected.label;
+    if (viewMessage) viewMessage.textContent = selected.key === 'overview' ? 'Estado del agente y resumen de sus redes.' : `La vista ${selected.label} se carga dentro del contexto de este agente.`;
   } catch (error) {
-    title.textContent = 'Agente no disponible';
-    subtitle.textContent = error.message;
-    summary.textContent = error.message;
-    viewMessage.textContent = '';
+    if (title) title.textContent = 'Agente no disponible';
+    if (subtitle) subtitle.textContent = error.message;
+    if (summary) summary.textContent = error.message;
+    if (viewMessage) viewMessage.textContent = '';
   }
 }
 

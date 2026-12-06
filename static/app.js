@@ -7,6 +7,7 @@
  */
 
 const state = {
+  agentId: currentAgentContext().agentId,
   payload: null,
   fetchedAt: 0,
   cards: new Map(),
@@ -26,7 +27,7 @@ const state = {
   editingDescriptions: new Set(),
   settings: {timeZone:'UTC'},
   showDetails: localStorage.getItem('soc-monitor-show-details') === 'true',
-  selectedScopeId: localStorage.getItem('soc-monitor-selected-scope') || null,
+  selectedScopeId: readAgentScopePreference(localStorage, currentAgentContext().agentId, currentAgentContext().scopeId),
   refreshGeneration: 0,
   refreshController: null,
 };
@@ -463,13 +464,13 @@ async function refresh() {
   const controller = state.refreshController = new AbortController();
   try {
     const query = state.selectedScopeId ? `?scope_id=${encodeURIComponent(state.selectedScopeId)}` : '';
-    const response = await fetch(`/api/state${query}`, {cache:'no-store', signal:controller.signal});
+    const response = await fetch(`/api/agents/${encodeURIComponent(state.agentId)}/state${query}`, {cache:'no-store', signal:controller.signal});
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const payload = await response.json();
     if (generation !== state.refreshGeneration) return;
     state.payload = payload;
     state.selectedScopeId = payload.selected_scope_id || state.selectedScopeId;
-    if (state.selectedScopeId) localStorage.setItem('soc-monitor-selected-scope', state.selectedScopeId);
+    if (state.selectedScopeId) saveAgentScopePreference(localStorage, state.agentId, state.selectedScopeId);
     const selector = document.querySelector('#scope-select');
     if (selector && Array.isArray(payload.scopes)) {
       selector.replaceChildren(...payload.scopes.map(scope => {
@@ -571,6 +572,13 @@ document.querySelector('#search-input').addEventListener('beforeinput', event =>
 document.querySelector('#search-form').addEventListener('submit', event => event.preventDefault());
 document.querySelector('#scope-select')?.addEventListener('change', event => {
   state.selectedScopeId = event.currentTarget.value || null;
+  saveAgentScopePreference(localStorage, state.agentId, state.selectedScopeId);
+  const url = new URL(window.location.href);
+  if (state.selectedScopeId) url.searchParams.set('scope_id', state.selectedScopeId);
+  else url.searchParams.delete('scope_id');
+  window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+  const nav = document.querySelector('#agent-context-nav');
+  if (nav && typeof buildAgentNavigation === 'function') nav.innerHTML = buildAgentNavigation(state.agentId, 'hosts', state.selectedScopeId);
   refresh();
 });
 document.querySelector('#clear-search').addEventListener('click', () => { const input = document.querySelector('#search-input'); resetQueryCompletion(); input.value = ''; state.query = ''; input.focus({preventScroll:true}); render(); });

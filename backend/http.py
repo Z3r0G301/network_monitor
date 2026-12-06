@@ -261,9 +261,12 @@ def make_handler(store, static_dir, config=None, admin=None, auth=None, monitor=
                 if not admin or admin.get_agent(agent_id) is None:
                     self.send_error(404)
                     return
+                if view == "hosts":
+                    self._asset("agent-hosts.html", "text/html; charset=utf-8")
+                    return
                 self._asset("agent.html", "text/html; charset=utf-8")
                 return
-            assets = {"/": ("index.html", "text/html; charset=utf-8"), "/index.html": ("index.html", "text/html; charset=utf-8"), "/agents": ("agents.html", "text/html; charset=utf-8"), "/settings": ("settings.html", "text/html; charset=utf-8"), "/topology": ("topology.html", "text/html; charset=utf-8"), "/agents.js": ("agents.js", "text/javascript; charset=utf-8"), "/agent-shell.js": ("agent-shell.js", "text/javascript; charset=utf-8"), "/agent-scopes.js": ("agent-scopes.js", "text/javascript; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"), "/settings.js": ("settings.js", "text/javascript; charset=utf-8"), "/topology.js": ("topology.js", "text/javascript; charset=utf-8"), "/topology-page.js": ("topology-page.js", "text/javascript; charset=utf-8"), "/query-engine.js": ("query-engine.js", "text/javascript; charset=utf-8"), "/styles.css": ("styles.css", "text/css; charset=utf-8")}
+            assets = {"/": ("index.html", "text/html; charset=utf-8"), "/index.html": ("index.html", "text/html; charset=utf-8"), "/agents": ("agents.html", "text/html; charset=utf-8"), "/settings": ("settings.html", "text/html; charset=utf-8"), "/topology": ("topology.html", "text/html; charset=utf-8"), "/agents.js": ("agents.js", "text/javascript; charset=utf-8"), "/overview.js": ("overview.js", "text/javascript; charset=utf-8"), "/agent-context.js": ("agent-context.js", "text/javascript; charset=utf-8"), "/agent-shell.js": ("agent-shell.js", "text/javascript; charset=utf-8"), "/agent-scopes.js": ("agent-scopes.js", "text/javascript; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"), "/settings.js": ("settings.js", "text/javascript; charset=utf-8"), "/topology.js": ("topology.js", "text/javascript; charset=utf-8"), "/topology-page.js": ("topology-page.js", "text/javascript; charset=utf-8"), "/query-engine.js": ("query-engine.js", "text/javascript; charset=utf-8"), "/styles.css": ("styles.css", "text/css; charset=utf-8")}
             if path in assets:
                 self._asset(*assets[path])
                 return

@@ -3,32 +3,18 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>SOC Host Monitor</title>
+  <title>Monitor · SOC Host Monitor</title>
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
-<main>
+<main class="settings-page global-overview-page">
   <header class="topbar">
-    <div class="brand"><div class="eyebrow">SOC · DISCOVERY CONSOLE</div><h1>Host Monitor</h1><div class="subtitle">Estado vivo de <span id="network">192.0.2.0/24</span></div></div><nav class="topnav" aria-label="Navegación principal"><a class="active" href="/">Monitor</a><a href="/topology">Topología</a><a href="/agents">Agentes</a><a href="/settings">Configuración</a></nav>
-    <div class="connection"><span class="live-dot"></span><span>MONITOREO ACTIVO</span><small>Actualizado <b id="refresh-age">—</b></small><label class="scope-select">Scope <select id="scope-select" aria-label="Scope de monitoreo"></select></label></div>
+    <div class="brand"><div class="eyebrow">SOC · DISCOVERY CONSOLE</div><h1>Monitor</h1><div class="subtitle">Salud global de agentes y actividad reciente</div></div>
+    <nav class="topnav" aria-label="Navegación principal"><a class="active" href="/">Monitor</a><a href="/agents">Agentes</a><a href="/settings">Configuración</a></nav>
   </header>
-  <section class="ipam-panel" aria-label="IPAM del segmento">
-    <div class="section-heading"><div><div class="eyebrow">INVENTARIO DE DIRECCIONES</div><h2>IPAM <span id="ipam-network">192.0.2.0/24</span></h2></div></div>
-    <div id="ipam-grid" class="ipam-grid" aria-live="polite"><div class="empty">Construyendo mapa de red…</div></div>
-  </section>
-  <section class="summary" aria-label="Resumen">
-    <div class="metric metric-total"><span class="metric-label">HOSTS VISIBLES</span><strong id="total">0</strong><span>en el segmento</span></div>
-    <div class="metric metric-up"><span class="metric-label">RESPONDIENDO</span><strong id="up">0</strong><span>estado UP</span></div>
-    <div class="metric metric-retrying"><span class="metric-label">EN REINTENTO</span><strong id="retrying">0</strong><span>requieren confirmación</span></div>
-    <div class="metric metric-down"><span class="metric-label">SIN RESPUESTA</span><strong id="down">0</strong><span>estado DOWN</span></div>
-    <div class="metric metric-filtered"><span class="metric-label">RESULTADOS</span><strong id="filtered">0</strong><span>coincidencias</span></div>
-  </section>
-  <section class="toolbar"><form class="search" id="search-form" role="search"><span class="search-icon">⌕</span><span class="search-input-wrap"><span id="search-ghost" aria-hidden="true"></span><input id="search-input" type="search" role="combobox" aria-autocomplete="both" aria-controls="query-menu" aria-expanded="false" aria-describedby="query-status" autocomplete="off" placeholder="Buscar IP, MAC, descripción, estado, método o evento…" aria-label="Buscar en todos los parámetros de hosts"><div id="query-menu" class="query-menu" role="listbox" hidden></div></span><button id="clear-search" type="button">Limpiar</button></form><label class="details-toggle"><input id="details-toggle" type="checkbox"><span>Mostrar detalles</span></label></section>
-  <div id="query-status" class="muted" role="status" aria-live="polite"></div>
-  <section class="list-heading"><div><div class="eyebrow">ACTUALIZACIONES DE HOSTS</div><h2>Actividad reciente</h2></div><span class="muted">Más recientes primero</span></section>
-  <section id="hosts" aria-live="polite"><div class="empty">Esperando el primer sondeo…</div></section>
+  <section class="overview-section"><div class="list-heading"><div><div class="eyebrow">EJECUCIÓN</div><h2>Agentes</h2></div><span id="overview-updated" class="muted">Cargando…</span></div><div id="overview-agents" class="overview-agents" aria-live="polite"><div class="empty">Cargando agentes…</div></div></section>
+  <section class="overview-section"><div class="list-heading"><div><div class="eyebrow">ACTIVIDAD CON PROCEDENCIA</div><h2>Actualizaciones recientes</h2></div><span class="muted">Ordenadas de más recientes a más antiguas</span></div><div id="overview-activity" class="overview-activity" aria-live="polite"><div class="empty">Cargando actividad…</div></div></section>
 </main>
-<script src="/query-engine.js" defer></script>
-<script src="/app.js" defer></script>
+<script src="/overview.js" defer></script>
 </body>
 </html>

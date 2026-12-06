@@ -87,10 +87,10 @@
 - Host inventory selected-scope preference is stored under a per-agent key, `soc-monitor-scope:<agent_id>`.
 - Existing card identity, search, event history, focus, selection and drafts continue to use the current stable host rendering behavior.
 
-- [ ] Add tests for overview with multiple scopes, agent/scope labels and no host inventory fields.
-- [ ] Add tests for hosts URL selecting only a scope owned by that agent and for distinct IPAM preferences per agent.
-- [ ] Convert `/` into the global overview and move the existing IPAM/host interface under the agent detail context.
-- [ ] Run focused page/API tests and commit.
+- [x] Add tests for overview with multiple scopes, agent/scope labels and no host inventory fields.
+- [x] Add tests for hosts URL selecting only a scope owned by that agent and for distinct IPAM preferences per agent.
+- [x] Convert `/` into the global overview and move the existing IPAM/host interface under the agent detail context.
+- [x] Run focused page/API tests and commit.
 
 ### Task 5: Agent-owned Scopes, Topology, Events and Configuration views
 
