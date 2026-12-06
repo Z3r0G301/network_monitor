@@ -28,6 +28,7 @@ def scope(**overrides):
         "cidr": "198.51.100.0/30",
         "mode": "l3",
         "collector_id": "local",
+        "interface": "eth0",
         "methods": ["icmp", "tcp"],
         "enabled": True,
         "probe_profile": PROFILE,

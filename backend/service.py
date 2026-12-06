@@ -242,7 +242,8 @@ class MonitorService:
         }
         route = route_for_destination(job.ip)
         valid_l2_route = route and route.direct and route.device == scope.interface
-        if route is None or (scope.mode == "l2" and not valid_l2_route):
+        valid_collector_route = route and route.device == scope.interface
+        if route is None or not valid_collector_route or (scope.mode == "l2" and not valid_l2_route):
             result = self._probe(
                 job.method, job.ip, job.target,
                 lambda: ProbeResult(False, None, "collector_error"), job.reason, provenance,

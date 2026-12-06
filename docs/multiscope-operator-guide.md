@@ -33,7 +33,7 @@ que caben en el CIDR y el perfil. Este release admite IPv4.
 | Modo | Evidencia de presencia | MAC | Requisitos |
 | --- | --- | --- | --- |
 | L2 | ICMP, ARP y/o TCP según métodos | Solo ARP directo y no ambiguo en la interfaz configurada | Interfaz local y ruta directa |
-| L3 | ICMP y/o TCP según métodos | No se consulta ni se asigna | Ruta IP existente hacia el destino |
+| L3 | ICMP y/o TCP según métodos | No se consulta ni se asigna | Interfaz de salida declarada y ruta IP por esa interfaz |
 
 Los métodos no habilitados no se sondean. Los checks periódicos se limitan a
 métodos y puertos que han sido observados; el descubrimiento usa el presupuesto

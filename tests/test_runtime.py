@@ -33,7 +33,7 @@ def scoped(mode, cidr, slug, **overrides):
         "id": str(uuid4()), "slug": slug, "name": slug,
         "cidr": cidr, "mode": mode, "collector_id": "local",
         "methods": ["icmp", "arp", "tcp"] if mode == "l2" else ["icmp", "tcp"],
-        "interface": "eth0" if mode == "l2" else None,
+        "interface": "eth0" if mode == "l2" else overrides.get("interface", "eth0"),
         "enabled": True, "probe_profile": PROFILE,
     }
     payload.update(overrides)
@@ -119,6 +119,36 @@ class ScopedStoreTests(unittest.TestCase):
         admin.request_runtime_config("operator", RuntimeConfig(2, (self.l2,), 8, 900))
         with self.assertRaises(ValueError):
             admin.mark_config_applied(999)
+        admin.close()
+
+    def test_failed_admin_apply_keeps_the_previous_runtime_and_scope_state(self):
+        admin = AdminStore(Path(self.tmp.name) / "admin-apply-fail.sqlite3")
+        current = RuntimeConfig(2, (self.l2, self.l3), 8, 900)
+        coordinator = RuntimeCoordinator(self.store, admin, current)
+        host = self.store.record_observation(self.l3, "198.51.100.14", "tcp", True, target="443", now=99)
+        desired = RuntimeConfig(3, (self.l2,), 8, 900)
+        revision = admin.request_runtime_config("operator", desired)
+        with patch.object(admin, "mark_config_applied", side_effect=OSError("disk")):
+            result = coordinator.apply(revision, desired)
+        self.assertFalse(result.applied)
+        self.assertIs(coordinator.config(), current)
+        self.assertEqual(self.store.active_hosts(self.l3.id)[0]["host_id"], host["host_id"])
+        self.assertEqual(self.store.active_hosts(self.l3.id)[0]["monitoring_state"], "ACTIVE")
+        admin.close()
+
+    def test_runtime_rejects_empty_scope_sets(self):
+        with self.assertRaises(ValueError):
+            RuntimeConfig(3, (), 8, 900)
+
+    def test_l3_route_must_use_scope_collector_interface(self):
+        service = MonitorService(self.store, MonitorConfig())
+        admin = AdminStore(Path(self.tmp.name) / "l3-route-admin.sqlite3")
+        coordinator = RuntimeCoordinator(self.store, admin, RuntimeConfig(2, (self.l2, self.l3), 8, 900))
+        job = ScopedProbeJob(self.l3.id, "local", None, "198.51.100.7", "icmp", "198.51.100.7", "discovery", 2, None, 1)
+        with patch("backend.service.route_for_destination", return_value=RouteInfo("eth9", "198.51.100.1")):
+            result = service.execute_scoped(job, self.l3, coordinator)
+        self.assertEqual(result.failure_kind, "collector_error")
+        self.assertEqual(self.store.active_hosts(self.l3.id), [])
         admin.close()
 
     def test_l3_icmp_never_looks_up_or_persists_mac(self):

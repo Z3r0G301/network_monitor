@@ -17,6 +17,8 @@ class RuntimeConfig:
             raise ValueError("retention_seconds must be positive")
         self.revision = revision
         self.scopes = validate_scope_set(scopes)
+        if not self.scopes:
+            raise ValueError("at least one scope is required")
         self.global_workers = global_workers
         self.retention_seconds = retention_seconds
 

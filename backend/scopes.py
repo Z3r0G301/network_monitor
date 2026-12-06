@@ -117,6 +117,8 @@ class ScopeSpec:
             raise ValueError("método no soportado")
         if mode == "l2" and not interface:
             raise ValueError("un scope L2 requiere interfaz")
+        if enabled and not interface:
+            raise ValueError("un scope habilitado requiere interfaz de salida")
         if mode == "l3" and "arp" in methods:
             raise ValueError("ARP no está permitido en L3")
         candidate_count = network.num_addresses if network.prefixlen >= 31 else network.num_addresses - 2

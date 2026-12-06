@@ -36,7 +36,7 @@ class AuthHTTPTests(unittest.TestCase):
         self.admin.create_admin("operator", "temporary-test-password")
         self.auth = AuthManager(self.admin, "https://127.0.0.1:8088")
         self.store = Mock(network="192.0.2.0/24")
-        self.scope = ScopeSpec.from_mapping({"id":str(uuid4()),"slug":"routed","name":"Routed","cidr":"198.51.100.0/30","mode":"l3","collector_id":"local","interface":None,"methods":["icmp","tcp"],"enabled":True,"probe_profile":{"interval_seconds":5,"timeout_seconds":1,"retry_delays_seconds":[1,2],"max_in_flight":2,"discovery_rate_per_second":2,"max_candidates":4,"tcp_ports":[443]}})
+        self.scope = ScopeSpec.from_mapping({"id":str(uuid4()),"slug":"routed","name":"Routed","cidr":"198.51.100.0/30","mode":"l3","collector_id":"local","interface":"eth0","methods":["icmp","tcp"],"enabled":True,"probe_profile":{"interval_seconds":5,"timeout_seconds":1,"retry_delays_seconds":[1,2],"max_in_flight":2,"discovery_rate_per_second":2,"max_candidates":4,"tcp_ports":[443]}})
         self.runtime = RuntimeConfig(2, (self.scope,), 2, 900)
         self.coordinator = Mock()
         self.coordinator.config.return_value = self.runtime

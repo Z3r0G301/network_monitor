@@ -36,16 +36,29 @@ class RuntimeCoordinator:
     def apply(self, revision, config):
         """Reconciles operational scopes before making a revision visible."""
         with self._lock:
+            previous = self._config
+            operational_applied = False
             try:
                 self.store.apply_scopes(config.scopes, revision)
+                operational_applied = True
+                self.admin.mark_config_applied(revision)
                 self._config = config
                 self._generation += 1
-                self.admin.mark_config_applied(revision)
                 return ApplyResult(True, revision)
             except (ValueError, OSError):
+                if operational_applied:
+                    try:
+                        self.store.apply_scopes(previous.scopes, previous.revision)
+                    except Exception:
+                        return ApplyResult(False, revision, "rollback")
                 self.admin.mark_config_failed(revision, "invalid")
                 return ApplyResult(False, revision, "invalid")
             except Exception:
+                if operational_applied:
+                    try:
+                        self.store.apply_scopes(previous.scopes, previous.revision)
+                    except Exception:
+                        return ApplyResult(False, revision, "rollback")
                 self.admin.mark_config_failed(revision, "runtime")
                 return ApplyResult(False, revision, "runtime")
 

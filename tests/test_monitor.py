@@ -642,7 +642,7 @@ class MultiScopeSchedulerTests(unittest.TestCase):
     def _scope(self, mode, cidr, slug):
         return ScopeSpec.from_mapping({
             "id": str(uuid4()), "slug": slug, "name": slug, "cidr": cidr,
-            "mode": mode, "collector_id": "local", "interface": "eth0" if mode == "l2" else None,
+            "mode": mode, "collector_id": "local", "interface": "eth0",
             "methods": ["icmp", "arp", "tcp"] if mode == "l2" else ["icmp", "tcp"], "enabled": True,
             "probe_profile": {"interval_seconds": 5, "timeout_seconds": 1, "retry_delays_seconds": [1, 2],
                               "max_in_flight": 4, "discovery_rate_per_second": 10,
