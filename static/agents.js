@@ -12,7 +12,7 @@ function renderAgentCards(agents) {
     const kind = agent.kind === 'local' ? 'Agente local del servidor' : 'Agente remoto';
     const total = Number(agent.scope_count) || 0;
     const enabled = Number(agent.enabled_scope_count) || 0;
-    return `<a class="agent-directory-card" href="/agents/${id}">
+    return `<a class="agent-directory-card" data-stable-key="agent:${escapeAgentDirectoryText(agent.agent_id)}" href="/agents/${id}">
       <div class="agent-directory-card-heading"><span class="agent-avatar" aria-hidden="true">${escapeAgentDirectoryText(name.slice(0,1).toUpperCase())}</span><div><div class="eyebrow">${escapeAgentDirectoryText(kind)}</div><h3>${name}</h3></div><span class="agent-state">${health}</span></div>
       <div class="agent-directory-facts"><span>${total} ${total === 1 ? 'red' : 'redes'}</span><span>${enabled} habilitadas</span><span>Revisión ${escapeAgentDirectoryText(agent.applied_revision ?? '—')}</span></div>
       <span class="agent-directory-open">Abrir agente <span aria-hidden="true">→</span></span>
@@ -27,7 +27,7 @@ async function initializeAgentDirectory() {
     const response = await fetch('/api/agents', {cache:'no-store'});
     if (!response.ok) throw new Error('No se pudo cargar el catálogo de agentes.');
     const payload = await response.json();
-    container.innerHTML = renderAgentCards(payload.agents);
+    reconcileStableMarkup(container,renderAgentCards(payload.agents));
     status.textContent = '';
   } catch (error) {
     container.textContent = 'No se pudo cargar la lista de agentes.';
@@ -36,3 +36,4 @@ async function initializeAgentDirectory() {
 }
 
 initializeAgentDirectory();
+setInterval(initializeAgentDirectory,5000);

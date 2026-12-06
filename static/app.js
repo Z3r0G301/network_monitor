@@ -474,11 +474,7 @@ async function refresh() {
     syncAgentScopeContext(state.agentId, 'hosts', state.selectedScopeId);
     const selector = document.querySelector('#scope-select');
     if (selector && Array.isArray(payload.scopes)) {
-      selector.replaceChildren(...payload.scopes.map(scope => {
-        const option = document.createElement('option'); option.value = scope.id;
-        option.textContent = `${scope.name} · ${scope.cidr}`; return option;
-      }));
-      selector.value = state.selectedScopeId || '';
+      syncAgentScopeOptions(selector,payload.scopes,state.selectedScopeId);
     }
     state.fetchedAt = Date.now() / 1000;
     render();

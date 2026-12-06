@@ -101,7 +101,8 @@ def make_handler(store, static_dir, config=None, admin=None, auth=None, monitor=
                     return
                 status_snapshot = monitor.status_snapshot() if monitor else {}
                 summaries = []
-                for agent in admin.list_agents():
+                registered_agents = admin.list_agents()
+                for agent in registered_agents:
                     owned = [scope for scope in scopes if scope.collector_id == agent["agent_id"]]
                     summary = dict(agent)
                     summary.update({
@@ -119,7 +120,8 @@ def make_handler(store, static_dir, config=None, admin=None, auth=None, monitor=
                     return
                 status_snapshot = monitor.status_snapshot() if monitor else {}
                 summaries = []
-                for agent in admin.list_agents():
+                registered_agents = admin.list_agents()
+                for agent in registered_agents:
                     owned = [scope for scope in scopes if scope.collector_id == agent["agent_id"]]
                     summaries.append({
                         "agent_id": agent["agent_id"], "display_name": agent["display_name"],
@@ -129,7 +131,11 @@ def make_handler(store, static_dir, config=None, admin=None, auth=None, monitor=
                         "enabled_scope_count": sum(bool(scope.enabled) for scope in owned),
                         "applied_revision": getattr(runtime_config, "revision", None) if agent["kind"] == "local" else None,
                     })
-                self._json(200, {"agents": summaries, "activity": store.scoped_activity(limit=50)})
+                activity = []
+                for agent in registered_agents:
+                    activity.extend(store.scoped_activity(agent_id=agent["agent_id"], limit=50))
+                activity.sort(key=lambda event:(event.get("timestamp") or 0,event.get("event_id") or 0),reverse=True)
+                self._json(200, {"agents": summaries, "activity": activity[:50]})
                 return
             if path.startswith("/api/agents/"):
                 parts = path.strip("/").split("/")
@@ -161,6 +167,12 @@ def make_handler(store, static_dir, config=None, admin=None, auth=None, monitor=
                     selected = requested_scope or next((scope for scope in owned if scope.enabled), None)
                     now = time.time()
                     snapshot = monitor.status_snapshot() if monitor else {"cycle_id": 0, "scanning": False, "scan_status": "UNKNOWN", "heartbeat_at": None, "heartbeat_at_iso": None, "last_probe_activity_at": None, "last_probe_activity_at_iso": None, "stale_after_seconds": 15, "last_error": None, "recent_probes": []}
+                    snapshot = dict(snapshot)
+                    snapshot["recent_probes"] = [
+                        probe for probe in snapshot.get("recent_probes", [])
+                        if selected is not None and probe.get("agent_id") == agent_id
+                        and probe.get("scope_id") == selected.id
+                    ]
                     payload = {"generated_at": now, "generated_at_iso": utc_iso(now),
                                "agent_id": agent_id, "agent": snapshot,
                                "scopes": [scope.public_dict() for scope in owned],

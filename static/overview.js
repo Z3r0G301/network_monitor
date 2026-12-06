@@ -15,7 +15,7 @@ function elapsedOverview(timestamp) {
 
 function overviewAgentCards(agents) {
   if (!agents.length) return '<div class="empty">No hay agentes registrados.</div>';
-  return agents.map(agent => `<a class="overview-agent-card" href="/agents/${encodeURIComponent(agent.agent_id)}"><div><span class="overview-status-dot" data-status="${escapeOverview(agent.health)}"></span><div><b>${escapeOverview(agent.display_name)}</b><small>${agent.kind === 'local' ? 'Agente local' : 'Agente remoto'}</small></div></div><strong>${escapeOverview(agent.health || 'UNKNOWN')}</strong><footer>${Number(agent.enabled_scope_count)||0} de ${Number(agent.scope_count)||0} scopes habilitados · revisión ${escapeOverview(agent.applied_revision ?? '—')}</footer></a>`).join('');
+  return agents.map(agent => `<a class="overview-agent-card" data-stable-key="agent:${escapeOverview(agent.agent_id)}" href="/agents/${encodeURIComponent(agent.agent_id)}"><div><span class="overview-status-dot" data-status="${escapeOverview(agent.health)}"></span><div><b>${escapeOverview(agent.display_name)}</b><small>${agent.kind === 'local' ? 'Agente local' : 'Agente remoto'}</small></div></div><strong>${escapeOverview(agent.health || 'UNKNOWN')}</strong><footer>${Number(agent.enabled_scope_count)||0} de ${Number(agent.scope_count)||0} scopes habilitados · revisión ${escapeOverview(agent.applied_revision ?? '—')}</footer></a>`).join('');
 }
 
 function overviewActivityRows(events) {
@@ -23,15 +23,17 @@ function overviewActivityRows(events) {
   return events.map(event => {
     const source = `/agents/${encodeURIComponent(event.agent_id)}/events?scope_id=${encodeURIComponent(event.scope_id)}`;
     const title = event.description || event.ip || 'Host';
-    const status = [event.old_status,event.new_status].filter(Boolean).join(' → ') || event.details || 'Actualización';
-    return `<a class="overview-activity-row" href="${source}"><span class="activity-status" data-status="${escapeOverview(event.new_status)}"></span><span class="overview-activity-main"><b>${escapeOverview(title)}</b><small>${escapeOverview(event.ip || '')} · ${escapeOverview(event.scope_name || event.scope_slug || event.scope_id)}</small></span><span class="overview-activity-state">${escapeOverview(status)}</span><time datetime="${escapeOverview(event.timestamp_iso || '')}">${elapsedOverview(event.timestamp)}</time><span class="overview-activity-source">${escapeOverview(event.agent_id)}</span></a>`;
+    const metadata=event.old_status==='METADATA' || event.new_status==='METADATA';
+    const status=metadata?'Descripción actualizada':([event.old_status,event.new_status].filter(Boolean).join(' → ') || 'Actualización');
+    const eventKey=`${event.agent_id}:${event.scope_id}:${event.event_id ?? event.timestamp}`;
+    return `<a class="overview-activity-row" data-stable-key="event:${escapeOverview(eventKey)}" href="${source}"><span class="activity-status" data-status="${escapeOverview(event.new_status)}"></span><span class="overview-activity-main"><b>${escapeOverview(title)}</b><small>${escapeOverview(event.ip || '')} · ${escapeOverview(event.scope_name || event.scope_slug || event.scope_id)}</small>${event.details?`<small class="overview-activity-detail">${escapeOverview(event.details)}</small>`:''}</span><span class="overview-activity-state">${escapeOverview(status)}</span><time datetime="${escapeOverview(event.timestamp_iso || '')}">${elapsedOverview(event.timestamp)}</time><span class="overview-activity-source">${escapeOverview(event.agent_id)}</span></a>`;
   }).join('');
 }
 
 function renderOverview() {
   if (!overviewState.payload) return;
-  document.querySelector('#overview-agents').innerHTML = overviewAgentCards(overviewState.payload.agents || []);
-  document.querySelector('#overview-activity').innerHTML = overviewActivityRows(overviewState.payload.activity || []);
+  reconcileStableMarkup(document.querySelector('#overview-agents'),overviewAgentCards(overviewState.payload.agents || []));
+  reconcileStableMarkup(document.querySelector('#overview-activity'),overviewActivityRows(overviewState.payload.activity || []));
   document.querySelector('#overview-updated').textContent = `Actualizado ${elapsedOverview(overviewState.fetchedAt)}`;
 }
 

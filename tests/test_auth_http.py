@@ -180,6 +180,28 @@ class AuthHTTPTests(unittest.TestCase):
         self.assertEqual(status, 404)
         self.store.active_hosts.assert_not_called()
 
+    def test_agent_state_filters_recent_probe_telemetry_to_the_selected_scope(self):
+        other = ScopeSpec.from_mapping({**self.scope.public_dict(), "id":str(uuid4()), "slug":"other", "name":"Other LAN", "cidr":"203.0.113.0/30"})
+        self.coordinator.config.return_value = RuntimeConfig(3, (self.scope, other), 2, 900)
+        monitor=Mock()
+        monitor.status_snapshot.return_value={"scan_status":"UP","recent_probes":[
+            {"agent_id":"local","scope_id":self.scope.id,"ip":"198.51.100.1"},
+            {"agent_id":"local","scope_id":other.id,"ip":"203.0.113.1"},
+            {"agent_id":"remote","scope_id":self.scope.id,"ip":"198.51.100.2"},
+        ]}
+        self.store.active_hosts.return_value=[]
+        self.store.events.return_value=[]
+        handler=make_handler(self.store,Path(__file__).parents[1]/"static",self.runtime,self.admin,self.auth,monitor=monitor,coordinator=self.coordinator)
+        original=self.server.RequestHandlerClass
+        self.server.RequestHandlerClass=handler
+        try:
+            status,_,body=self.request("GET",f"/api/agents/local/state?scope_id={self.scope.id}")
+        finally:
+            self.server.RequestHandlerClass=original
+        self.assertEqual(status,200)
+        probes=json.loads(body)["agent"]["recent_probes"]
+        self.assertEqual(probes,[{"agent_id":"local","scope_id":self.scope.id,"ip":"198.51.100.1"}])
+
     def test_global_overview_has_attributed_activity_without_host_inventory(self):
         self.store.scoped_activity.return_value = [{
             "event_id": 5, "agent_id":"local", "scope_id":self.scope.id,
@@ -193,6 +215,7 @@ class AuthHTTPTests(unittest.TestCase):
         self.assertEqual(payload["activity"][0]["scope_id"], self.scope.id)
         self.assertNotIn("hosts", payload)
         self.assertNotIn("ipam", payload)
+        self.store.scoped_activity.assert_called_with(agent_id="local", limit=50)
 
     def test_probe_stream_rejects_unknown_agent_and_foreign_scope_before_opening_stream(self):
         handler = make_handler(self.store, Path(__file__).parents[1] / "static", self.runtime, self.admin, self.auth, monitor=Mock(), coordinator=self.coordinator)

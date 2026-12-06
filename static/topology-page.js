@@ -89,11 +89,7 @@ async function refreshTopology() {
     connectProbeStream();
     const selector = document.querySelector('#topology-scope-select');
     if (selector && Array.isArray(payload.scopes)) {
-      selector.replaceChildren(...payload.scopes.map(scope => {
-        const option = document.createElement('option'); option.value = scope.id;
-        option.textContent = `${scope.name} · ${scope.cidr}`; return option;
-      }));
-      selector.value = topologyState.selectedScopeId || '';
+      syncAgentScopeOptions(selector,payload.scopes,topologyState.selectedScopeId);
     }
     (topologyState.payload.agent?.recent_probes || []).forEach(probe => {
       const key = probe.probe_id || `${probe.ip}:${probe.method}:${probe.target}`;

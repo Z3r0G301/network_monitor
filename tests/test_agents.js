@@ -138,12 +138,14 @@ test('agent summary keeps each scope contextual and labels recent activity',()=>
   const shell=fs.readFileSync(path.join(__dirname,'../static/agent-shell.js'),'utf8');
   const sandbox=vm.createContext({formatAgentTimestamp:()=> 'hora local'});
   vm.runInContext(shell.slice(0,shell.indexOf('\ninitializeAgentShell();')),sandbox);
-  const html=sandbox.renderAgentSummary('local',[{id:'a',name:'Casa',cidr:'192.0.2.0/24',mode:'l2',methods:['icmp'],enabled:true},{id:'b',name:'Lab',cidr:'198.51.100.0/24',mode:'l3',methods:['tcp'],enabled:false}],[{scope_id:'b',scope_name:'Lab',description:'Switch',timestamp_iso:'2026-12-06T10:00:00Z'}]);
-  assert.match(html,/\/agents\/local\/hosts\?scope_id=a/);
-  assert.match(html,/\/agents\/local\/hosts\?scope_id=b/);
-  assert.match(html,/\/agents\/local\/events\?scope_id=b/);
-  assert.match(html,/Lab/);
-  assert.match(html,/hora local/);
+  const scopes=sandbox.renderAgentScopeSummary('local',[{id:'a',name:'Casa',cidr:'192.0.2.0/24',mode:'l2',methods:['icmp'],enabled:true},{id:'b',name:'Lab',cidr:'198.51.100.0/24',mode:'l3',methods:['tcp'],enabled:false}]);
+  const events=sandbox.renderAgentRecentSummary('local',[{scope_id:'b',scope_name:'Lab',description:'Switch',timestamp_iso:'2026-12-06T10:00:00Z'}]);
+  assert.match(scopes,/\/agents\/local\/hosts\?scope_id=a/);
+  assert.match(scopes,/\/agents\/local\/hosts\?scope_id=b/);
+  assert.match(events,/\/agents\/local\/events\?scope_id=b/);
+  assert.match(events,/Lab/);
+  assert.match(events,/hora local/);
+  assert.match(shell,/setInterval\(\(\)=>refreshAgentShell\(route\),5000\)/);
 });
 
 test('agent event view renders scope attribution and uses shared time-zone formatting',()=>{
@@ -154,6 +156,11 @@ test('agent event view renders scope attribution and uses shared time-zone forma
   assert.match(html,/Casa/);
   assert.match(html,/UP → DOWN/);
   assert.match(html,/hora local/);
+  assert.match(html,/data-stable-key/);
+  assert.match(source,/reconcileStableMarkup\(document\.querySelector\('#agent-events'\)/);
+  const metadata=sandbox.renderAgentEvents([{description:'Lámpara nueva',scope_name:'Casa',old_status:'METADATA',new_status:'METADATA',details:'description changed',timestamp_iso:'2026-12-06T10:00:00Z'}]);
+  assert.match(metadata,/Descripción actualizada/);
+  assert.match(metadata,/description changed/);
 });
 
 test('scope preference keys are isolated per agent and explicit URL choice wins',()=>{
@@ -169,6 +176,50 @@ test('scope preference keys are isolated per agent and explicit URL choice wins'
   assert.equal(sandbox.readAgentScopePreference(storage,'local','scope-url'),'scope-url');
 });
 
+test('live refresh reuses the scope selector and agent navigation DOM when context is unchanged',()=>{
+  const source=fs.readFileSync(path.join(__dirname,'../static/agent-context.js'),'utf8');
+  let replacements=0, historyWrites=0;
+  const nav={dataset:{},innerHTML:'',set innerHTML(value){this.value=value;replacements++;},get innerHTML(){return this.value||'';}};
+  const selector={options:[],value:'',replaceChildren(...options){replacements++;this.options=options;}};
+  const document={querySelector:key=>key==='#agent-context-nav'?nav:null,createElement:()=>({})};
+  const window={location:{href:'https://example.test/agents/local/hosts?scope_id=scope-a'},history:{replaceState(){historyWrites++;}}};
+  const sandbox=vm.createContext({document,window,URL,URLSearchParams,buildAgentNavigation:()=>'<a>Hosts</a>'});
+  vm.runInContext(source,sandbox);
+  const scopes=[{id:'scope-a',name:'Casa',cidr:'192.0.2.0/24'}];
+  sandbox.syncAgentScopeOptions(selector,scopes,'scope-a',document);
+  const original=selector.options[0];
+  sandbox.syncAgentScopeOptions(selector,scopes,'scope-a',document);
+  sandbox.syncAgentScopeContext('local','hosts','scope-a');
+  sandbox.syncAgentScopeContext('local','hosts','scope-a');
+  assert.equal(selector.options[0],original);
+  assert.equal(replacements,2);
+  assert.equal(historyWrites,0);
+});
+
+test('keyed live lists reuse focused links while updating and reordering rows',()=>{
+  const source=fs.readFileSync(path.join(__dirname,'../static/agent-context.js'),'utf8');
+  class FakeNode {
+    constructor(attributes,innerHTML='') { this.map=new Map(attributes);this.innerHTML=innerHTML;this.dataset={stableKey:this.map.get('data-stable-key')}; }
+    get attributes(){return [...this.map].map(([name,value])=>({name,value}));}
+    hasAttribute(name){return this.map.has(name);}
+    setAttribute(name,value){this.map.set(name,value);if(name==='data-stable-key')this.dataset.stableKey=value;}
+    removeAttribute(name){this.map.delete(name);}
+  }
+  const parse=html=>[...html.matchAll(/<a([^>]*)>(.*?)<\/a>/g)].map(([,raw,body])=>{
+    const attrs=[...raw.matchAll(/([\w-]+)="([^"]*)"/g)].map(([,name,value])=>[name,value]);
+    return new FakeNode(attrs,body);
+  });
+  const document={createElement:()=>{const template={content:{children:[]}};Object.defineProperty(template,'innerHTML',{set(value){template.content.children=parse(value);}});return template;}};
+  const sandbox=vm.createContext({document});vm.runInContext(source,sandbox);
+  const first=new FakeNode([['data-stable-key','one'],['href','/one']],'old');first.focused=true;
+  const second=new FakeNode([['data-stable-key','two'],['href','/two']],'second');
+  const container={children:[first,second],insertBefore(node,reference){this.children=this.children.filter(item=>item!==node);const index=reference?this.children.indexOf(reference):-1;this.children.splice(index<0?this.children.length:index,0,node);},removeChild(node){this.children.splice(this.children.indexOf(node),1);},get lastElementChild(){return this.children.at(-1);}};
+  sandbox.reconcileStableMarkup(container,'<a data-stable-key="two" href="/two">updated second</a><a data-stable-key="one" href="/one">updated first</a>',document);
+  assert.equal(container.children[1],first);
+  assert.equal(first.focused,true);
+  assert.equal(first.innerHTML,'updated first');
+});
+
 test('global monitor has no IPAM and renders activity with agent and scope provenance',()=>{
   const page=fs.readFileSync(path.join(__dirname,'../static/index.html'),'utf8');
   const hostsPage=fs.readFileSync(path.join(__dirname,'../static/agent-hosts.html'),'utf8');
@@ -181,6 +232,11 @@ test('global monitor has no IPAM and renders activity with agent and scope prove
   assert.match(rows,/\/agents\/local\/events\?scope_id=scope-1/);
   assert.match(rows,/Casa/);
   assert.match(rows,/192\.0\.2\.7/);
+  assert.match(rows,/data-stable-key/);
+  assert.match(source,/reconcileStableMarkup\(document\.querySelector\('#overview-activity'\)/);
+  assert.match(source,/setInterval\(refreshOverview, 5000\)/);
+  const retry=sandbox.overviewActivityRows([{agent_id:'local',scope_id:'scope-1',scope_name:'Casa',ip:'192.0.2.7',old_status:'UP',new_status:'RETRYING',details:'icmp retry 1/2',timestamp:1}]);
+  assert.match(retry,/icmp retry 1\/2/);
 });
 
 test('submitting the real scope form saves the new scope disabled and preserves the running one',async()=>{
