@@ -29,6 +29,15 @@ class RuntimeConfig:
             "scopes": [scope.public_dict() for scope in self.scopes],
         }
 
+    @classmethod
+    def from_snapshot(cls, value):
+        """Rebuilds a typed runtime configuration stored by AdminStore."""
+        try:
+            return cls(int(value["revision"]), tuple(ScopeSpec.from_mapping(scope) for scope in value["scopes"]),
+                       int(value["global_workers"]), int(value["retention_seconds"]))
+        except (KeyError, TypeError, ValueError):
+            raise ValueError("configuración runtime inválida") from None
+
 
 class MonitorConfig:
     """Agrupa los parámetros de polling, red, ARP y persistencia."""

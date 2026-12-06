@@ -109,6 +109,52 @@ class AdminStore:
                 "applied_at": applied["applied_at"] if applied else None,
             }
 
+    def request_runtime_config(self, actor, config):
+        """Persists a validated desired runtime revision without applying it."""
+        from .config import RuntimeConfig
+        if not isinstance(config, RuntimeConfig) or not isinstance(actor, str) or not actor:
+            raise ValueError("configuración runtime inválida")
+        payload = json.dumps(config.public_snapshot(), sort_keys=True, separators=(",", ":"))
+        with self.lock:
+            revision = (self.db.execute("SELECT COALESCE(MAX(revision),0)+1 FROM config_revisions").fetchone()[0])
+            now = time.time()
+            self.db.execute("INSERT INTO config_revisions(revision,status,config_json,created_at) VALUES (?,'pending',?,?)", (revision, payload, now))
+            self.db.execute("INSERT INTO audit_log(timestamp,actor,action,revision,details_json) VALUES (?,?,?,?,?)", (now, actor, "configuration_requested", revision, json.dumps({"source":"runtime"})))
+            self.db.commit()
+            return revision
+
+    def mark_config_applied(self, revision):
+        """Marks a desired revision applied after RuntimeCoordinator swaps it."""
+        with self.lock:
+            now = time.time()
+            updated = self.db.execute("UPDATE config_revisions SET status='applied',applied_at=?,error=NULL WHERE revision=? AND status='pending'", (now, revision))
+            if updated.rowcount != 1:
+                raise ValueError("revisión pendiente no encontrada")
+            self.db.execute("INSERT INTO audit_log(timestamp,actor,action,revision,details_json) VALUES (?,?,?,?,?)", (now, "system", "configuration_applied", revision, "{}"))
+            self.db.commit()
+
+    def mark_config_failed(self, revision, code):
+        """Records a bounded application failure without exposing internals."""
+        if code not in {"invalid", "storage", "runtime"}:
+            code = "runtime"
+        with self.lock:
+            now = time.time()
+            self.db.execute("UPDATE config_revisions SET status='failed',error=? WHERE revision=? AND status='pending'", (code, revision))
+            self.db.execute("INSERT INTO audit_log(timestamp,actor,action,revision,details_json) VALUES (?,?,?,?,?)", (now, "system", "configuration_failed", revision, json.dumps({"code":code})))
+            self.db.commit()
+
+    def applied_runtime_config(self):
+        """Returns the newest applied typed configuration, if it is one."""
+        from .config import RuntimeConfig
+        with self.lock:
+            row = self.db.execute("SELECT config_json FROM config_revisions WHERE status='applied' ORDER BY revision DESC LIMIT 1").fetchone()
+        if not row:
+            return None
+        try:
+            return RuntimeConfig.from_snapshot(json.loads(row["config_json"]))
+        except (ValueError, TypeError, json.JSONDecodeError):
+            return None
+
     def audit_events(self):
         with self.lock:
             return [dict(row) for row in self.db.execute("SELECT id,timestamp,actor,action,revision,details_json FROM audit_log ORDER BY id").fetchall()]

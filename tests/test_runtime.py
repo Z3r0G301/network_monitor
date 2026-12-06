@@ -7,6 +7,9 @@ from uuid import uuid4
 
 from backend.scopes import ScopeSpec
 from backend.store import HostStore
+from backend.config import RuntimeConfig
+from backend.admin import AdminStore
+from backend.runtime import RuntimeCoordinator
 
 
 PROFILE = {
@@ -88,4 +91,28 @@ class ScopedStoreTests(unittest.TestCase):
         active = self.store.active_hosts(self.l3.id, now=9999)
         self.assertEqual(active[0]["host_id"], host["host_id"])
         self.assertEqual(active[0]["monitoring_state"], "PAUSED")
+
+    def test_disabled_revision_pauses_hosts_and_discards_old_job_results(self):
+        admin = AdminStore(Path(self.tmp.name) / "admin.sqlite3")
+        current = RuntimeConfig(2, (self.l2, self.l3), 8, 900)
+        coordinator = RuntimeCoordinator(self.store, admin, current)
+        host = self.store.record_observation(self.l3, "198.51.100.3", "tcp", True, target="443", now=100)
+        paused_l3 = scoped("l3", "198.51.100.0/28", "l3", id=self.l3.id, enabled=False)
+        desired = RuntimeConfig(3, (self.l2, paused_l3), 8, 900)
+        revision = admin.request_runtime_config("operator", desired)
+        result = coordinator.apply(revision, desired)
+        self.assertTrue(result.applied)
+        self.assertFalse(coordinator.accept_result(type("Job", (), {
+            "scope_id": self.l3.id, "config_revision": 2,
+            "assignment_version": host["assignment_version"],
+        })()))
+        self.assertEqual(self.store.active_hosts(self.l3.id)[0]["monitoring_state"], "PAUSED")
+        admin.close()
+
+    def test_marking_missing_revision_after_a_write_is_rejected(self):
+        admin = AdminStore(Path(self.tmp.name) / "admin.sqlite3")
+        admin.request_runtime_config("operator", RuntimeConfig(2, (self.l2,), 8, 900))
+        with self.assertRaises(ValueError):
+            admin.mark_config_applied(999)
+        admin.close()
 
