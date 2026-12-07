@@ -10,12 +10,22 @@ import hashlib
 import hmac
 import os
 import re
+import secrets
 import sqlite3
 import threading
 import time
 from pathlib import Path
+from uuid import uuid4
 
 from .store import utc_iso
+from .agent_protocol import (
+    INVITATION_TTL_SECONDS,
+    credential_digest,
+    create_invitation_token,
+    invitation_digest,
+    parse_invitation_token,
+    validate_fingerprint,
+)
 
 
 class AdminStore:
@@ -48,7 +58,7 @@ class AdminStore:
             # than partially modifying a database belonging to newer code.
             if self.db.execute("SELECT 1 FROM sqlite_master WHERE name='schema_meta' AND type='table'").fetchone():
                 row = self.db.execute("SELECT value FROM schema_meta WHERE key='schema_version'").fetchone()
-                if row and int(row[0]) not in (1, 2, 3):
+                if row and int(row[0]) not in (1, 2, 3, 4):
                     raise ValueError("versión administrativa no soportada")
             self.db.executescript("""
             CREATE TABLE IF NOT EXISTS schema_meta (
@@ -89,23 +99,189 @@ class AdminStore:
                 created_at REAL NOT NULL,
                 enabled INTEGER NOT NULL
             );
-            INSERT OR IGNORE INTO schema_meta(key, value) VALUES ('schema_version', '3');
+            INSERT OR IGNORE INTO schema_meta(key, value) VALUES ('schema_version', '4');
             """)
             version = int(self.db.execute("SELECT value FROM schema_meta WHERE key='schema_version'").fetchone()[0])
-            if version not in (1, 2, 3):
+            if version not in (1, 2, 3, 4):
                 raise ValueError("versión administrativa no soportada")
-            if version in (1, 2):
-                self.db.execute("UPDATE schema_meta SET value='3' WHERE key='schema_version'")
-            self.db.execute(
-                "INSERT OR IGNORE INTO agents(agent_id,display_name,kind,created_at,enabled) VALUES ('local','Este servidor','local',?,1)",
-                (time.time(),),
-            )
-            if initial_config is not None and self.db.execute("SELECT 1 FROM config_revisions LIMIT 1").fetchone() is None:
-                now = time.time()
-                config = json.dumps(initial_config, sort_keys=True, separators=(",", ":"))
-                self.db.execute("INSERT INTO config_revisions(revision,status,config_json,created_at,applied_at) VALUES (1,'applied',?,?,?)", (config, now, now))
-                self.db.execute("INSERT INTO audit_log(timestamp,actor,action,revision,details_json) VALUES (?,?,?,?,?)", (now, "system", "configuration_bootstrapped", 1, json.dumps({"source": "effective_runtime_config"})))
-            self.db.commit()
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                self.db.execute("""
+                    CREATE TABLE IF NOT EXISTS agent_invitations (
+                        invitation_id TEXT PRIMARY KEY,
+                        token_hash TEXT NOT NULL UNIQUE,
+                        cert_fingerprint TEXT NOT NULL,
+                        created_by TEXT NOT NULL,
+                        created_at REAL NOT NULL,
+                        expires_at REAL NOT NULL,
+                        revoked_at REAL,
+                        consumed_at REAL,
+                        idempotency_hash TEXT,
+                        credential_hash TEXT,
+                        agent_id TEXT
+                    )
+                """)
+                self.db.execute("CREATE INDEX IF NOT EXISTS agent_invitations_expiry ON agent_invitations(expires_at)")
+                self.db.execute("""
+                    CREATE TABLE IF NOT EXISTS agent_credentials (
+                        agent_id TEXT PRIMARY KEY REFERENCES agents(agent_id),
+                        secret_hash TEXT NOT NULL UNIQUE,
+                        created_at REAL NOT NULL,
+                        revoked_at REAL
+                    )
+                """)
+                self.db.execute("UPDATE schema_meta SET value='4' WHERE key='schema_version'")
+                self.db.execute(
+                    "INSERT OR IGNORE INTO agents(agent_id,display_name,kind,created_at,enabled) VALUES ('local','Este servidor','local',?,1)",
+                    (time.time(),),
+                )
+                if initial_config is not None and self.db.execute("SELECT 1 FROM config_revisions LIMIT 1").fetchone() is None:
+                    now = time.time()
+                    config = json.dumps(initial_config, sort_keys=True, separators=(",", ":"))
+                    self.db.execute("INSERT INTO config_revisions(revision,status,config_json,created_at,applied_at) VALUES (1,'applied',?,?,?)", (config, now, now))
+                    self.db.execute("INSERT INTO audit_log(timestamp,actor,action,revision,details_json) VALUES (?,?,?,?,?)", (now, "system", "configuration_bootstrapped", 1, json.dumps({"source": "effective_runtime_config"})))
+                self.db.commit()
+            except BaseException:
+                self.db.rollback()
+                raise
+
+    def create_invitation(self, actor, cert_fingerprint, now=None):
+        """Persist a one-time invitation hash and return its bearer once."""
+        if not isinstance(actor, str) or not actor.strip() or len(actor) > 64:
+            raise ValueError("invalid invitation actor")
+        fingerprint = validate_fingerprint(cert_fingerprint)
+        now = time.time() if now is None else float(now)
+        token = create_invitation_token(fingerprint)
+        invitation_id = str(uuid4())
+        expires_at = now + INVITATION_TTL_SECONDS
+        with self.lock:
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                self.db.execute("""
+                    INSERT INTO agent_invitations(invitation_id,token_hash,cert_fingerprint,created_by,created_at,expires_at)
+                    VALUES (?,?,?,?,?,?)
+                """, (invitation_id, invitation_digest(token), fingerprint, actor.strip(), now, expires_at))
+                self.db.execute("INSERT INTO audit_log(timestamp,actor,action,revision,details_json) VALUES (?,?,?,?,?)",
+                                (now, actor.strip(), "agent_invitation_created", None,
+                                 json.dumps({"invitation_id": invitation_id, "expires_at": expires_at}, separators=(",", ":"))))
+                self.db.commit()
+            except BaseException:
+                self.db.rollback()
+                raise
+        return {"invitation_id": invitation_id, "token": token, "expires_at": expires_at,
+                "expires_at_iso": utc_iso(expires_at), "cert_fingerprint": fingerprint}
+
+    def revoke_invitation(self, invitation_id, actor, now=None):
+        """Invalidate an unused invitation without exposing its token."""
+        if not isinstance(invitation_id, str) or not isinstance(actor, str) or not actor:
+            return False
+        now = time.time() if now is None else float(now)
+        with self.lock:
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                row = self.db.execute("UPDATE agent_invitations SET revoked_at=? WHERE invitation_id=? AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at>? RETURNING invitation_id",
+                                      (now, invitation_id, now)).fetchone()
+                if row:
+                    self.db.execute("INSERT INTO audit_log(timestamp,actor,action,revision,details_json) VALUES (?,?,?,?,?)",
+                                    (now, actor, "agent_invitation_revoked", None,
+                                     json.dumps({"invitation_id": invitation_id}, separators=(",", ":"))))
+                self.db.commit()
+                return row is not None
+            except BaseException:
+                self.db.rollback()
+                raise
+
+    def consume_invitation(self, token, idempotency_key, agent_secret_hash, display_name, now=None):
+        """Consume an invitation once, allowing only an exact retry of enrollment."""
+        parsed = parse_invitation_token(token)
+        if not isinstance(idempotency_key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{22,128}", idempotency_key):
+            raise ValueError("invalid enrollment idempotency key")
+        if not isinstance(agent_secret_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", agent_secret_hash):
+            raise ValueError("invalid credential digest")
+        if not isinstance(display_name, str):
+            raise ValueError("invalid agent name")
+        display_name = display_name.strip()
+        if not display_name or len(display_name) > 80 or any(ord(char) < 32 for char in display_name):
+            raise ValueError("invalid agent name")
+        token_hash = invitation_digest(token)
+        idempotency_hash = hashlib.sha256(idempotency_key.encode("ascii")).hexdigest()
+        now = time.time() if now is None else float(now)
+        with self.lock:
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                invite = self.db.execute("SELECT * FROM agent_invitations WHERE token_hash=?", (token_hash,)).fetchone()
+                if not invite or invite["cert_fingerprint"] != parsed["cert_fingerprint"] or invite["revoked_at"] is not None:
+                    self.db.rollback()
+                    return None
+                if invite["consumed_at"] is not None:
+                    if (invite["idempotency_hash"] == idempotency_hash
+                            and invite["credential_hash"] == agent_secret_hash):
+                        agent = self.db.execute("SELECT agent_id,display_name,enabled FROM agents WHERE agent_id=? AND enabled=1",
+                                                (invite["agent_id"],)).fetchone()
+                        self.db.rollback()
+                        if agent:
+                            return {"agent_id": agent["agent_id"], "display_name": agent["display_name"],
+                                    "enabled": bool(agent["enabled"]), "cert_fingerprint": parsed["cert_fingerprint"],
+                                    "replayed": True}
+                    self.db.rollback()
+                    return None
+                if now >= invite["expires_at"]:
+                    self.db.rollback()
+                    return None
+                agent_id = "agent-" + uuid4().hex
+                self.db.execute("INSERT INTO agents(agent_id,display_name,kind,created_at,enabled) VALUES (?,?, 'remote', ?,1)",
+                                (agent_id, display_name, now))
+                self.db.execute("INSERT INTO agent_credentials(agent_id,secret_hash,created_at) VALUES (?,?,?)",
+                                (agent_id, agent_secret_hash, now))
+                self.db.execute("UPDATE agent_invitations SET consumed_at=?,idempotency_hash=?,credential_hash=?,agent_id=? WHERE invitation_id=?",
+                                (now, idempotency_hash, agent_secret_hash, agent_id, invite["invitation_id"]))
+                self.db.execute("INSERT INTO audit_log(timestamp,actor,action,revision,details_json) VALUES (?,?,?,?,?)",
+                                (now, "agent-enrollment", "agent_enrolled", None,
+                                 json.dumps({"agent_id": agent_id, "invitation_id": invite["invitation_id"]}, separators=(",", ":"))))
+                self.db.commit()
+                return {"agent_id": agent_id, "display_name": display_name, "enabled": True,
+                        "cert_fingerprint": parsed["cert_fingerprint"], "replayed": False}
+            except BaseException:
+                self.db.rollback()
+                raise
+
+    def authenticate_agent(self, secret):
+        """Resolve an active remote agent from its bearer credential."""
+        try:
+            digest = credential_digest(secret)
+        except ValueError:
+            return None
+        with self.lock:
+            row = self.db.execute("""
+                SELECT a.agent_id,a.display_name,a.kind,a.enabled,c.secret_hash
+                FROM agent_credentials c JOIN agents a USING(agent_id)
+                WHERE c.secret_hash=? AND c.revoked_at IS NULL AND a.enabled=1 AND a.kind='remote'
+            """, (digest,)).fetchone()
+        if not row or not secrets.compare_digest(row["secret_hash"], digest):
+            return None
+        return {"agent_id": row["agent_id"], "display_name": row["display_name"], "kind": row["kind"]}
+
+    def revoke_agent(self, agent_id, actor, now=None):
+        """Revoke a remote bearer and disable its catalog record atomically."""
+        if not isinstance(agent_id, str) or not isinstance(actor, str) or not actor:
+            return False
+        now = time.time() if now is None else float(now)
+        with self.lock:
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                changed = self.db.execute("UPDATE agents SET enabled=0 WHERE agent_id=? AND kind='remote' AND enabled=1",
+                                         (agent_id,)).rowcount
+                if changed:
+                    self.db.execute("UPDATE agent_credentials SET revoked_at=? WHERE agent_id=? AND revoked_at IS NULL",
+                                    (now, agent_id))
+                    self.db.execute("INSERT INTO audit_log(timestamp,actor,action,revision,details_json) VALUES (?,?,?,?,?)",
+                                    (now, actor, "agent_revoked", None,
+                                     json.dumps({"agent_id": agent_id}, separators=(",", ":"))))
+                self.db.commit()
+                return bool(changed)
+            except BaseException:
+                self.db.rollback()
+                raise
 
     def snapshot(self):
         """Devuelve estado de revisiones sin exponer SQL ni datos internos."""
@@ -238,7 +414,7 @@ class AdminStore:
                     LEFT JOIN desired d ON 1=1 LEFT JOIN applied a ON 1=1
                     LEFT JOIN last_event e ON 1=1
                 """).fetchone()
-            if int(row["schema_version"]) not in (1, 2, 3) or row["desired_revision"] is None:
+            if int(row["schema_version"]) not in (1, 2, 3, 4) or row["desired_revision"] is None:
                 return self.unavailable_snapshot()
             runtime = runtime_config.public_snapshot() if hasattr(runtime_config, "public_snapshot") else runtime_config
             try:

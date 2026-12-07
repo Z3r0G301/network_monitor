@@ -42,8 +42,8 @@ class AdminReadOnlyTests(unittest.TestCase):
         self.assertTrue(snapshot["runtime_matches_applied"])
         self.assertFalse(self.admin.public_snapshot(MonitorConfig(interval=11))["runtime_matches_applied"])
 
-    def test_schema_one_and_two_migrate_to_three_without_changing_revisions_or_users(self):
-        for version in (1, 2):
+    def test_schema_one_two_and_three_migrate_to_four_without_changing_revisions_or_users(self):
+        for version in (1, 2, 3):
             with self.subTest(version=version):
                 path = Path(self.tmp.name) / f"legacy-{version}.sqlite3"
                 db = sqlite3.connect(path)
@@ -62,7 +62,7 @@ class AdminReadOnlyTests(unittest.TestCase):
 
                 migrated = AdminStore(path, self.config)
                 try:
-                    self.assertEqual(migrated.snapshot()["schema_version"], 3)
+                    self.assertEqual(migrated.snapshot()["schema_version"], 4)
                     revision = migrated.db.execute("SELECT revision,status,config_json,created_at,applied_at,error FROM config_revisions").fetchone()
                     self.assertEqual(tuple(revision), (7, "applied", '{"sentinel":true}', 10.0, 11.0, None))
                     user = migrated.db.execute("SELECT user_id,username,password_hash,salt,created_at,updated_at,disabled FROM admin_users").fetchone()
