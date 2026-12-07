@@ -25,6 +25,15 @@ class AdminReadOnlyTests(unittest.TestCase):
         self.admin.close()
         self.tmp.cleanup()
 
+    def test_runtime_state_recognizes_only_explicit_legacy_config_and_rejects_corruption(self):
+        state, legacy = self.admin.runtime_config_state("applied")
+        self.assertEqual(state, "legacy")
+        self.assertEqual(str(legacy.network), "192.0.2.0/24")
+        self.admin.db.execute("UPDATE config_revisions SET config_json=? WHERE revision=1", ('{"schema":999}',))
+        self.admin.db.commit()
+        self.assertEqual(self.admin.runtime_config_state("applied"), ("invalid", None))
+        self.assertEqual(self.admin.latest_config_status(), "applied")
+
     def add_revision(self, status="pending", config="not-json"):
         self.admin.db.execute(
             "INSERT INTO config_revisions VALUES (2,?,?,?,?,?)",

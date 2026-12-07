@@ -62,6 +62,12 @@ class TLSBehaviorTests(unittest.TestCase):
         self.assertNotIn("--tcp-interval", unit)
         self.assertNotIn("--icmp-discovery-interval", unit)
         self.assertIn("--bootstrap-disabled", unit)
+        self.assertIn("--agent-port 8443", unit)
+        self.assertIn("--admin-db /var/lib/network-monitor/admin.sqlite3", unit)
+        agent_unit=(root / "soc-icmp-agent.service").read_text()
+        self.assertIn("--mode agent",agent_unit)
+        self.assertIn("StateDirectory=network-monitor-agent",agent_unit)
+        self.assertNotIn("--enroll",agent_unit)
 
     def test_bootstrap_scope_requires_explicit_enablement(self):
         from types import SimpleNamespace

@@ -277,6 +277,15 @@ class HostStore:
             payload_digest TEXT NOT NULL, outcome TEXT NOT NULL, details TEXT,
             PRIMARY KEY(agent_id,boot_id,sequence)
         );
+        CREATE TABLE IF NOT EXISTS agent_probe_telemetry (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, agent_id TEXT NOT NULL,
+            scope_id TEXT NOT NULL, boot_id TEXT NOT NULL, client_event_id TEXT NOT NULL,
+            probe_id TEXT NOT NULL, event_type TEXT NOT NULL, config_revision INTEGER NOT NULL,
+            payload_json TEXT NOT NULL, received_at REAL NOT NULL,
+            UNIQUE(agent_id,client_event_id)
+        );
+        CREATE INDEX IF NOT EXISTS agent_probe_telemetry_scope_cursor
+            ON agent_probe_telemetry(agent_id,scope_id,id);
         """)
         scope_columns = {row[1] for row in self.db.execute("PRAGMA table_info(scope_scopes)")}
         if "methods_json" not in scope_columns:
@@ -314,9 +323,9 @@ class HostStore:
                         target.close()
                 self.db.execute("BEGIN IMMEDIATE")
                 self._ensure_scoped_schema()
-                self._upsert_scope(bootstrap_scope, 1, time.time())
                 migrated = self.db.execute("SELECT value FROM scope_metadata WHERE key='scoped_schema_version'").fetchone()
                 if migrated is None:
+                    self._upsert_scope(bootstrap_scope, 1, time.time())
                     mappings = {}
                     for row in self.db.execute("SELECT * FROM hosts ORDER BY ip").fetchall():
                         mac = normalize_mac(row["mac"])
@@ -605,6 +614,106 @@ class HostStore:
             except BaseException:
                 self.db.rollback()
                 raise
+
+    def ingest_agent_telemetry(self, agent_id, boot_id, events, expected_revision, now=None):
+        """Store bounded probe lifecycle events with a server-owned SSE cursor."""
+        if (not isinstance(agent_id, str) or not agent_id or not isinstance(boot_id, str)
+                or not re.fullmatch(r"[A-Za-z0-9_-]{8,80}", boot_id)
+                or not isinstance(events, list) or not 1 <= len(events) <= 100):
+            raise ValueError("invalid telemetry batch")
+        now = time.time() if now is None else float(now)
+        results=[]
+        with self.lock:
+            self._ensure_scoped_schema()
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                for event in events:
+                    if not isinstance(event, dict):
+                        raise ValueError("invalid telemetry event")
+                    event_type=event.get("type")
+                    probe_id=event.get("probe_id")
+                    client_event_id=event.get("client_event_id")
+                    scope_id=event.get("scope_id")
+                    revision=event.get("config_revision")
+                    scope_row=self.db.execute("SELECT * FROM scope_scopes WHERE scope_id=? AND collector_id=? AND enabled=1",(scope_id,agent_id)).fetchone()
+                    if (event_type not in ("probe_started","probe_finished") or not isinstance(probe_id,str)
+                            or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}",probe_id)
+                            or not isinstance(client_event_id,str) or len(client_event_id)>220
+                            or isinstance(revision,bool) or revision!=expected_revision or scope_row is None):
+                        results.append({"client_event_id":client_event_id,"status":"rejected"}); continue
+                    try:
+                        ip=str(ipaddress.ip_address(event.get("ip","")))
+                        method=event.get("method")
+                        target=str(event.get("target",""))
+                        scope=ScopeSpec.from_mapping({"id":scope_row["scope_id"],"slug":scope_row["slug"],"name":scope_row["name"],
+                            "cidr":scope_row["cidr"],"mode":scope_row["mode"],"collector_id":scope_row["collector_id"],
+                            "interface":scope_row["interface"],"methods":json.loads(scope_row["methods_json"]),
+                            "enabled":bool(scope_row["enabled"]),"probe_profile":json.loads(scope_row["profile_json"])})
+                        if ipaddress.ip_address(ip) not in scope.network or method not in scope.methods:
+                            raise ValueError
+                        if (method=="tcp" and (not target.isdigit() or int(target) not in scope.profile.tcp_ports)) or (method!="tcp" and target!=ip):
+                            raise ValueError
+                        if not isinstance(event.get("started_at"),(int,float)):
+                            raise ValueError
+                        if event_type=="probe_finished" and not isinstance(event.get("success"),bool):
+                            raise ValueError
+                    except (ValueError,TypeError,KeyError,json.JSONDecodeError):
+                        results.append({"client_event_id":client_event_id,"status":"rejected"}); continue
+                    exists=self.db.execute("SELECT id FROM agent_probe_telemetry WHERE agent_id=? AND client_event_id=?",(agent_id,client_event_id)).fetchone()
+                    if exists:
+                        results.append({"client_event_id":client_event_id,"status":"duplicate","event_id":exists["id"]}); continue
+                    safe={key:event[key] for key in ("ip","host_id","method","port","target","reason","attempt","started_at","finished_at","success","latency_ms","failure_kind") if key in event}
+                    cursor=self.db.execute("INSERT INTO agent_probe_telemetry(agent_id,scope_id,boot_id,client_event_id,probe_id,event_type,config_revision,payload_json,received_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                        (agent_id,scope_id,boot_id,client_event_id,probe_id,event_type,expected_revision,json.dumps(safe,separators=(",",":")),now)).lastrowid
+                    results.append({"client_event_id":client_event_id,"status":"applied","event_id":cursor})
+                self.db.execute("DELETE FROM agent_probe_telemetry WHERE received_at<?",(now-600,))
+                self.db.commit()
+                return {"results":results}
+            except BaseException:
+                self.db.rollback()
+                raise
+
+    def agent_probe_events_since(self, cursor, agent_id, scope_id=None, limit=200):
+        """Return validated remote telemetry with monotonically assigned IDs."""
+        if isinstance(cursor,bool) or not isinstance(cursor,int) or cursor<0 or not isinstance(agent_id,str):
+            return []
+        with self.lock:
+            self._ensure_scoped_schema()
+            if scope_id:
+                rows=self.db.execute("SELECT * FROM agent_probe_telemetry WHERE agent_id=? AND scope_id=? AND id>? ORDER BY id LIMIT ?",(agent_id,scope_id,cursor,limit)).fetchall()
+            else:
+                rows=self.db.execute("SELECT * FROM agent_probe_telemetry WHERE agent_id=? AND id>? ORDER BY id LIMIT ?",(agent_id,cursor,limit)).fetchall()
+        events=[]
+        for row in rows:
+            event=json.loads(row["payload_json"])
+            event.update({"event_id":row["id"],"sequence":row["id"],"agent_id":row["agent_id"],
+                "scope_id":row["scope_id"],"boot_id":row["boot_id"],"probe_id":row["probe_id"],
+                "type":row["event_type"],"config_revision":row["config_revision"],"received_at":row["received_at"]})
+            events.append(event)
+        return events
+
+    def recent_agent_probes(self, agent_id, scope_id, now=None):
+        """Return starts received in the last 2.5 seconds without a finish."""
+        if not scope_id:
+            return []
+        now=time.time() if now is None else float(now)
+        with self.lock:
+            self._ensure_scoped_schema()
+            rows=self.db.execute("""
+                SELECT started.* FROM agent_probe_telemetry started
+                WHERE started.agent_id=? AND started.scope_id=? AND started.event_type='probe_started'
+                  AND started.received_at>=? AND NOT EXISTS (
+                    SELECT 1 FROM agent_probe_telemetry finished
+                    WHERE finished.agent_id=started.agent_id AND finished.boot_id=started.boot_id
+                      AND finished.probe_id=started.probe_id AND finished.event_type='probe_finished'
+                  ) ORDER BY started.id DESC LIMIT 256
+            """,(agent_id,scope_id,now-2.5)).fetchall()
+        result=[]
+        for row in rows:
+            event=json.loads(row["payload_json"])
+            event.update({"agent_id":agent_id,"scope_id":scope_id,"probe_id":row["probe_id"],"received_at":row["received_at"]})
+            result.append(event)
+        return result
 
     def set_scoped_description(self, host_id, description, now=None):
         """Updates metadata by stable host identifier, never by IP."""

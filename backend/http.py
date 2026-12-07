@@ -12,7 +12,7 @@ from pathlib import Path
 from .store import utc_iso
 from .admin import AdminStore
 from .config import RuntimeConfig
-from .scopes import ScopeSpec
+from .scopes import ScopeSpec, validate_scope_set
 
 
 def event_matches_scope(scope_id, event):
@@ -29,7 +29,7 @@ def probe_event_matches_agent(agent_id, scope_ids, event):
     )
 
 
-def make_handler(store, static_dir, config=None, admin=None, auth=None, monitor=None, coordinator=None):
+def make_handler(store, static_dir, config=None, admin=None, auth=None, monitor=None, coordinator=None, cert_fingerprint=None):
     """Crea un handler ligado a una instancia concreta de HostStore."""
     class Handler(BaseHTTPRequestHandler):
         """Expone la API de estado y los recursos estáticos del frontend."""
@@ -52,11 +52,11 @@ def make_handler(store, static_dir, config=None, admin=None, auth=None, monitor=
                 return None
             return auth.session(self.headers)
 
-        def _request_json(self):
+        def _request_json(self, maximum=4096):
             if self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower() != "application/json" or self.headers.get("Transfer-Encoding"):
                 raise ValueError("JSON required")
             lengths = self.headers.get_all("Content-Length", [])
-            if len(lengths) != 1 or not lengths[0].isdigit() or not 0 < int(lengths[0]) <= 4096:
+            if len(lengths) != 1 or not lengths[0].isdigit() or not 0 < int(lengths[0]) <= maximum:
                 self.close_connection = True
                 raise ValueError("invalid body length")
             payload = json.loads(self.rfile.read(int(lengths[0])))
@@ -172,7 +172,17 @@ def make_handler(store, static_dir, config=None, admin=None, auth=None, monitor=
                 if view == "state":
                     selected = requested_scope or next((scope for scope in owned if scope.enabled), None)
                     now = time.time()
-                    snapshot = monitor.status_snapshot() if monitor else {"cycle_id": 0, "scanning": False, "scan_status": "UNKNOWN", "heartbeat_at": None, "heartbeat_at_iso": None, "last_probe_activity_at": None, "last_probe_activity_at_iso": None, "stale_after_seconds": 15, "last_error": None, "recent_probes": []}
+                    if agent["kind"] == "remote":
+                        remote=admin.get_agent_status(agent_id) or {}
+                        healthy=remote.get("health")=="HEALTHY"
+                        snapshot={"cycle_id":0,"scanning":healthy and remote.get("scan_status")=="SCANNING",
+                            "scan_status":remote.get("scan_status") if healthy else remote.get("health","NOT_CONNECTED"),
+                            "heartbeat_at":remote.get("last_seen"),"heartbeat_at_iso":remote.get("last_seen_iso"),
+                            "last_probe_activity_at":None,"last_probe_activity_at_iso":None,
+                            "stale_after_seconds":15,"last_error":None,
+                            "recent_probes":store.recent_agent_probes(agent_id,selected.id,now) if selected else []}
+                    else:
+                        snapshot = monitor.status_snapshot() if monitor else {"cycle_id": 0, "scanning": False, "scan_status": "UNKNOWN", "heartbeat_at": None, "heartbeat_at_iso": None, "last_probe_activity_at": None, "last_probe_activity_at_iso": None, "stale_after_seconds": 15, "last_error": None, "recent_probes": []}
                     snapshot = dict(snapshot)
                     snapshot["recent_probes"] = [
                         probe for probe in snapshot.get("recent_probes", [])
@@ -202,7 +212,8 @@ def make_handler(store, static_dir, config=None, admin=None, auth=None, monitor=
                 requested_scope_id = query.get("scope_id", [None])[-1]
                 agent_scope_ids = None
                 if requested_agent_id is not None:
-                    if not admin or admin.get_agent(requested_agent_id) is None:
+                    stream_agent=admin.get_agent(requested_agent_id) if admin else None
+                    if not stream_agent:
                         self._json(404, {"error": "agent not found"})
                         return
                     agent_scopes = [scope for scope in scopes if scope.collector_id == requested_agent_id]
@@ -225,7 +236,12 @@ def make_handler(store, static_dir, config=None, admin=None, auth=None, monitor=
                 deadline = time.monotonic() + 30
                 try:
                     while time.monotonic() < deadline:
-                        events = monitor.probe_events_since(cursor, timeout=1)
+                        if requested_agent_id is not None and stream_agent["kind"]=="remote":
+                            events=store.agent_probe_events_since(cursor,requested_agent_id,requested_scope_id,100)
+                            if not events:
+                                time.sleep(0.1)
+                        else:
+                            events = monitor.probe_events_since(cursor, timeout=1)
                         if not events:
                             self.wfile.write(b": keep-alive\n\n")
                             self.wfile.flush()
@@ -313,6 +329,50 @@ def make_handler(store, static_dir, config=None, admin=None, auth=None, monitor=
 
         def do_PUT(self):  # noqa: N802
             request = urllib.parse.urlsplit(self.path)
+            agent_prefix, agent_suffix = "/api/agents/", "/scopes"
+            if request.path.startswith(agent_prefix) and request.path.endswith(agent_suffix):
+                current = self._auth_session()
+                if not current:
+                    self._json(401, {"error": "authentication required"}); return
+                if not auth.origin_ok(self.headers) or not auth.csrf_ok(self.headers, current[1]):
+                    self._json(403, {"error": "forbidden"}); return
+                if coordinator is None:
+                    self._json(503, {"error": "runtime unavailable"}); return
+                agent_id = urllib.parse.unquote(request.path[len(agent_prefix):-len(agent_suffix)])
+                agent = admin.get_agent(agent_id) if admin else None
+                if not agent or (not agent["enabled"] and agent["kind"]=="local"):
+                    self._json(404, {"error": "agent not found"}); return
+                try:
+                    payload = self._request_json(262144)
+                    base_revision = payload.get("base_agent_revision")
+                    if isinstance(base_revision, bool) or not isinstance(base_revision, int):
+                        raise ValueError("base_agent_revision inválida")
+                    values = payload.get("scopes")
+                    if not isinstance(values, list) or len(values) > 256:
+                        raise ValueError("lista de scopes inválida")
+                    submitted = tuple(ScopeSpec.from_mapping(value) for value in values)
+                    if any(scope.collector_id != agent_id for scope in submitted):
+                        raise ValueError("scope collector_id debe coincidir con el agente de esta ruta")
+                    if not agent["enabled"] and submitted:
+                        raise ValueError("un agente revocado no puede recibir scopes")
+                    with coordinator.configuration_transaction():
+                        runtime = coordinator.config()
+                        untouched = tuple(scope for scope in runtime.scopes if scope.collector_id != agent_id)
+                        candidate_scopes = validate_scope_set((*untouched, *submitted))
+                        candidate = RuntimeConfig(1, candidate_scopes, runtime.global_workers, runtime.retention_seconds)
+                        revision = admin.request_runtime_config(current[1]["username"], candidate,
+                            expected_agent_id=agent_id, expected_agent_revision=base_revision)
+                        desired = RuntimeConfig(revision, candidate.scopes, candidate.global_workers, candidate.retention_seconds)
+                        result = coordinator.apply(revision, desired)
+                        self._json(200 if result.applied else 409, {"revision": revision,
+                            "agent_revision": admin.get_agent_runtime_config(agent_id)["revision"],
+                            "applied": result.applied, "code": result.code})
+                except (ValueError, KeyError, TypeError, json.JSONDecodeError) as error:
+                    self._json(409 if "changed" in str(error) else 400,
+                               {"error": str(error) or "invalid agent scopes"})
+                except sqlite3.Error:
+                    self._json(503, {"error": "configuration storage unavailable"})
+                return
             if request.path == "/api/config/scopes":
                 current = self._auth_session()
                 if not current:
@@ -323,11 +383,21 @@ def make_handler(store, static_dir, config=None, admin=None, auth=None, monitor=
                     self._json(503, {"error":"runtime unavailable"}); return
                 try:
                     payload = self._request_json()
-                    candidate = RuntimeConfig(1, tuple(ScopeSpec.from_mapping(scope) for scope in payload["scopes"]), int(payload["global_workers"]), int(payload["retention_seconds"]))
-                    revision = admin.request_runtime_config(current[1]["username"], candidate)
-                    desired = RuntimeConfig(revision, candidate.scopes, candidate.global_workers, candidate.retention_seconds)
-                    result = coordinator.apply(revision, desired)
-                    self._json(200 if result.applied else 409, {"revision":revision,"applied":result.applied,"code":result.code})
+                    submitted = tuple(ScopeSpec.from_mapping(scope) for scope in payload["scopes"])
+                    if any(scope.collector_id != "local" for scope in submitted):
+                        for scope in submitted:
+                            if scope.collector_id != "local" and not admin.get_agent(scope.collector_id):
+                                raise ValueError("unknown collector: " + scope.collector_id)
+                        raise ValueError("remote scope changes require the agent-specific settings route")
+                    with coordinator.configuration_transaction():
+                        runtime = coordinator.config()
+                        remote_scopes = tuple(scope for scope in runtime.scopes if scope.collector_id != "local")
+                        candidate_scopes = validate_scope_set((*submitted, *remote_scopes))
+                        candidate = RuntimeConfig(1, candidate_scopes, int(payload["global_workers"]), int(payload["retention_seconds"]))
+                        revision = admin.request_runtime_config(current[1]["username"], candidate)
+                        desired = RuntimeConfig(revision, candidate.scopes, candidate.global_workers, candidate.retention_seconds)
+                        result = coordinator.apply(revision, desired)
+                        self._json(200 if result.applied else 409, {"revision":revision,"applied":result.applied,"code":result.code})
                 except (ValueError, KeyError, TypeError, json.JSONDecodeError) as error:
                     # Typed validation errors are safe field-level guidance;
                     # do not return internal exceptions from later operations.
@@ -388,6 +458,41 @@ def make_handler(store, static_dir, config=None, admin=None, auth=None, monitor=
                     self._json(200, {"authenticated":True,"csrf_token":csrf}, {"Set-Cookie":f"{auth.COOKIE_NAME}={token}; Path=/; HttpOnly; Secure; SameSite=Strict"})
                     return
                 except (ValueError, json.JSONDecodeError): self._json(400, {"error": "invalid login"}); return
+            if self.path == "/api/agent-invitations":
+                current = self._auth_session()
+                if not current:
+                    self._json(401, {"error": "authentication required"}); return
+                if not auth.origin_ok(self.headers) or not auth.csrf_ok(self.headers, current[1]):
+                    self._json(403, {"error": "forbidden"}); return
+                if not cert_fingerprint:
+                    self._json(503, {"error": "agent enrollment unavailable"}); return
+                try:
+                    self._request_json()
+                    invitation = admin.create_invitation(current[1]["username"], cert_fingerprint)
+                    self._json(201, {"token": invitation["token"], "expires_at": invitation["expires_at"],
+                                     "expires_in_seconds": 900,
+                                     "command": "python3 monitor.py --mode agent --enroll"})
+                except (ValueError, json.JSONDecodeError):
+                    self._json(400, {"error": "invalid invitation request"})
+                except sqlite3.Error:
+                    self._json(503, {"error": "agent enrollment unavailable"})
+                return
+            rename_prefix, rename_suffix = "/api/agents/", "/rename"
+            if self.path.startswith(rename_prefix) and self.path.endswith(rename_suffix):
+                current = self._auth_session()
+                if not current:
+                    self._json(401, {"error": "authentication required"}); return
+                if not auth.origin_ok(self.headers) or not auth.csrf_ok(self.headers, current[1]):
+                    self._json(403, {"error": "forbidden"}); return
+                agent_id = urllib.parse.unquote(self.path[len(rename_prefix):-len(rename_suffix)])
+                try:
+                    payload = self._request_json()
+                    if not admin.rename_agent(agent_id, payload.get("display_name"), current[1]["username"]):
+                        self._json(404, {"error": "agent not found"}); return
+                    self._json(200, {"ok": True, "agent_id": agent_id})
+                except (ValueError, json.JSONDecodeError) as error:
+                    self._json(400, {"error": str(error) or "invalid agent name"})
+                return
             if self.path == "/api/auth/logout":
                 current = self._auth_session()
                 if not current: self._json(401, {"error":"authentication required"}); return
@@ -400,6 +505,42 @@ def make_handler(store, static_dir, config=None, admin=None, auth=None, monitor=
         def log_message(self, fmt, *args):
             """Evita ruido de access log; systemd conserva errores no controlados."""
             return
+
+        def do_DELETE(self):  # noqa: N802
+            prefix = "/api/agents/"
+            if not self.path.startswith(prefix):
+                self.send_error(404)
+                return
+            current = self._auth_session()
+            if not current:
+                self._json(401, {"error": "authentication required"}); return
+            if not auth.origin_ok(self.headers) or not auth.csrf_ok(self.headers, current[1]):
+                self._json(403, {"error": "forbidden"}); return
+            agent_id = urllib.parse.unquote(self.path[len(prefix):])
+            agent=admin.get_agent(agent_id) if "/" not in agent_id else None
+            if not agent or agent["kind"]!="remote":
+                self._json(404, {"error": "remote agent not found"}); return
+            revoked=admin.revoke_agent(agent_id,current[1]["username"]) if agent["enabled"] else False
+            if agent["enabled"] and not revoked:
+                self._json(409,{"error":"agent revocation could not be confirmed"}); return
+            if coordinator is None:
+                self._json(503,{"error":"agent revoked; scope runtime unavailable for cleanup"}); return
+            try:
+                with coordinator.configuration_transaction():
+                    runtime=coordinator.config()
+                    owned=tuple(scope for scope in runtime.scopes if scope.collector_id==agent_id)
+                    if owned:
+                        candidate_scopes=tuple(scope for scope in runtime.scopes if scope.collector_id!=agent_id)
+                        candidate=RuntimeConfig(1,candidate_scopes,runtime.global_workers,runtime.retention_seconds)
+                        revision=admin.request_runtime_config(current[1]["username"],candidate)
+                        desired=RuntimeConfig(revision,candidate.scopes,candidate.global_workers,candidate.retention_seconds)
+                        result=coordinator.apply(revision,desired)
+                        if not result.applied:
+                            self._json(503,{"error":"agent revoked; scope cleanup can be retried"}); return
+            except (ValueError,sqlite3.Error):
+                self._json(503,{"error":"agent revoked; scope cleanup can be retried"}); return
+            self._json(200, {"ok": True, "agent_id": agent_id, "lease_expires_within_seconds": 15,
+                             "scopes_paused":len(owned)})
 
     return Handler
 
@@ -455,12 +596,12 @@ class TLSHTTPServer(ThreadingHTTPServer):
         super().process_request_thread(request, address)
 
 
-def serve(store, monitor, host, port, static_dir, config=None, admin=None, auth=None, coordinator=None, tls_cert=None, tls_key=None, tls_context=None, agent_bind="0.0.0.0", agent_port=8443):
+def serve(store, monitor, host, port, static_dir, config=None, admin=None, auth=None, coordinator=None, tls_cert=None, tls_key=None, tls_context=None, agent_bind="0.0.0.0", agent_port=8443, cert_fingerprint=None):
     """Arranca solo HTTPS y polling, y los detiene ordenadamente al salir."""
     context = tls_context if tls_context is not None else create_tls_context(tls_cert, tls_key)
     if context.protocol != ssl.PROTOCOL_TLS_SERVER or context.minimum_version < ssl.TLSVersion.TLSv1_2:
         raise ValueError("se requiere contexto TLS de servidor con mínimo TLS 1.2")
-    server = TLSHTTPServer((host, port), make_handler(store, Path(static_dir), config=config, admin=admin, auth=auth, monitor=monitor, coordinator=coordinator), context)
+    server = TLSHTTPServer((host, port), make_handler(store, Path(static_dir), config=config, admin=admin, auth=auth, monitor=monitor, coordinator=coordinator, cert_fingerprint=cert_fingerprint), context)
     agent_server = None
     agent_thread = None
     try:

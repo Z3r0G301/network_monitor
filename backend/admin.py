@@ -308,6 +308,29 @@ class AdminStore:
                 self.db.rollback()
                 raise
 
+    def rename_agent(self, agent_id, display_name, actor):
+        """Rename an enrolled remote agent without changing its stable ID."""
+        if (not isinstance(agent_id, str) or not isinstance(actor, str) or not actor
+                or not isinstance(display_name, str)):
+            return False
+        display_name = display_name.strip()
+        if not display_name or len(display_name) > 80 or any(ord(char) < 32 for char in display_name):
+            raise ValueError("invalid agent name")
+        with self.lock:
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                changed = self.db.execute("UPDATE agents SET display_name=? WHERE agent_id=? AND kind='remote' AND enabled=1",
+                                          (display_name, agent_id)).rowcount
+                if changed:
+                    self.db.execute("INSERT INTO audit_log(timestamp,actor,action,revision,details_json) VALUES (?,?,?,?,?)",
+                                    (time.time(), actor, "agent_renamed", None,
+                                     json.dumps({"agent_id": agent_id}, separators=(",", ":"))))
+                self.db.commit()
+                return bool(changed)
+            except BaseException:
+                self.db.rollback()
+                raise
+
     def snapshot(self):
         """Devuelve estado de revisiones sin exponer SQL ni datos internos."""
         with self.lock:
@@ -396,6 +419,50 @@ class AdminStore:
         return {"agent_id": agent_id, "revision": row["revision"], "global_revision": row["global_revision"],
                 "status": row["status"], "config": config, "created_at": row["created_at"],
                 "applied_at": row["applied_at"], "error": row["error"]}
+
+    def get_agent_control_config(self, agent_id):
+        """Return a remote config only while its parent global revision is applied."""
+        with self.lock:
+            row = self.db.execute("""
+                SELECT r.revision,r.global_revision,r.status,r.config_json,c.status AS global_status
+                FROM agent_runtime_revisions r
+                LEFT JOIN config_revisions c ON c.revision=r.global_revision
+                WHERE r.agent_id=? ORDER BY r.revision DESC LIMIT 1
+            """, (agent_id,)).fetchone()
+            agent = self.db.execute("SELECT enabled,kind FROM agents WHERE agent_id=?", (agent_id,)).fetchone()
+        if (not row or not agent or not agent["enabled"] or agent["kind"] != "remote"
+                or row["global_status"] != "applied" or row["status"] not in {"pending", "applied"}):
+            return None
+        try:
+            config = json.loads(row["config_json"])
+            if not isinstance(config, dict) or not isinstance(config.get("scopes"), list):
+                return None
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return None
+        return {"agent_id": agent_id, "revision": row["revision"],
+                "global_revision": row["global_revision"], "status": row["status"], "config": config}
+
+    def get_agent_applied_config(self, agent_id):
+        """Return only a remote revision confirmed by its heartbeat and global apply."""
+        with self.lock:
+            row = self.db.execute("""
+                SELECT r.revision,r.global_revision,r.config_json,c.status AS global_status
+                FROM agent_runtime_revisions r
+                JOIN config_revisions c ON c.revision=r.global_revision
+                JOIN agents a ON a.agent_id=r.agent_id AND a.enabled=1 AND a.kind='remote'
+                WHERE r.agent_id=? AND r.status='applied'
+                ORDER BY r.revision DESC LIMIT 1
+            """, (agent_id,)).fetchone()
+        if not row or row["global_status"] != "applied":
+            return None
+        try:
+            config = json.loads(row["config_json"])
+            if not isinstance(config, dict) or not isinstance(config.get("scopes"), list):
+                return None
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return None
+        return {"agent_id": agent_id, "revision": row["revision"],
+                "global_revision": row["global_revision"], "config": config}
 
     def get_agent_status(self, agent_id, now=None):
         """Return a bounded health/config summary using server receipt time."""
@@ -491,7 +558,7 @@ class AdminStore:
             "enabled": bool(row["enabled"]),
         }
 
-    def request_runtime_config(self, actor, config):
+    def request_runtime_config(self, actor, config, expected_agent_id=None, expected_agent_revision=None):
         """Persists a validated desired runtime revision without applying it."""
         from .config import RuntimeConfig
         if not isinstance(config, RuntimeConfig) or not isinstance(actor, str) or not actor:
@@ -499,6 +566,13 @@ class AdminStore:
         with self.lock:
             self.db.execute("BEGIN IMMEDIATE")
             try:
+                if expected_agent_id is not None:
+                    current_agent = self.db.execute(
+                        "SELECT MAX(revision) FROM agent_runtime_revisions WHERE agent_id=?",
+                        (expected_agent_id,),
+                    ).fetchone()[0]
+                    if current_agent != expected_agent_revision:
+                        raise ValueError("agent configuration changed; reload before saving")
                 known_agents = {row["agent_id"] for row in self.db.execute(
                     "SELECT agent_id FROM agents WHERE enabled=1"
                 ).fetchall()}
@@ -518,10 +592,11 @@ class AdminStore:
                 for row in agents:
                     agent_id = row["agent_id"]
                     current_payload = self._agent_config_payload(config.scopes_for(agent_id), config.global_workers, config.retention_seconds)
-                    latest = self.db.execute("SELECT revision,config_json FROM agent_runtime_revisions WHERE agent_id=? ORDER BY revision DESC LIMIT 1", (agent_id,)).fetchone()
+                    latest = self.db.execute("SELECT revision,config_json,status FROM agent_runtime_revisions WHERE agent_id=? ORDER BY revision DESC LIMIT 1", (agent_id,)).fetchone()
                     if latest:
                         try:
-                            unchanged = json.loads(latest["config_json"]) == json.loads(current_payload)
+                            unchanged = (latest["status"] != "failed"
+                                         and json.loads(latest["config_json"]) == json.loads(current_payload))
                         except (ValueError, TypeError):
                             unchanged = False
                     else:
@@ -559,20 +634,55 @@ class AdminStore:
             now = time.time()
             self.db.execute("UPDATE config_revisions SET status='failed',error=? WHERE revision=? AND status='pending'", (code, revision))
             self.db.execute("UPDATE agent_runtime_revisions SET status='failed',error=? WHERE agent_id='local' AND global_revision=? AND status='pending'", (code, revision))
+            self.db.execute("UPDATE agent_runtime_revisions SET status='failed',error=? WHERE agent_id!='local' AND global_revision=? AND status='pending'", (code, revision))
             self.db.execute("INSERT INTO audit_log(timestamp,actor,action,revision,details_json) VALUES (?,?,?,?,?)", (now, "system", "configuration_failed", revision, json.dumps({"code":code})))
             self.db.commit()
 
     def applied_runtime_config(self):
         """Returns the newest applied typed configuration, if it is one."""
+        state, config = self.runtime_config_state("applied")
+        return config if state == "valid" else None
+
+    def runtime_config_state(self, which="applied"):
+        """Classify persisted runtime before startup can migrate or schedule."""
         from .config import RuntimeConfig
+        from .config import MonitorConfig
+        if which not in ("applied", "desired"):
+            raise ValueError("invalid runtime selection")
         with self.lock:
-            row = self.db.execute("SELECT config_json FROM config_revisions WHERE status='applied' ORDER BY revision DESC LIMIT 1").fetchone()
+            order = "revision DESC"
+            clause = "status='applied'" if which == "applied" else "1=1"
+            row = self.db.execute(f"SELECT revision,status,config_json FROM config_revisions WHERE {clause} ORDER BY {order} LIMIT 1").fetchone()
         if not row:
-            return None
+            return "absent", None
         try:
-            return RuntimeConfig.from_snapshot(json.loads(row["config_json"]))
+            value = json.loads(row["config_json"])
+            if not isinstance(value, dict):
+                return "invalid", None
+            try:
+                return "valid", RuntimeConfig.from_snapshot(value)
+            except (ValueError, TypeError):
+                legacy_keys = {"read_only", "timestamp_storage", "network", "interface", "interval_seconds",
+                    "timeout_seconds", "workers", "retention_seconds", "arp_discovery_interval_seconds",
+                    "icmp_discovery_interval_seconds", "tcp_interval_seconds", "discovery_workers",
+                    "tcp_discovery_workers", "discovery_tick_interval_seconds", "retry_delays_seconds", "tcp_ports"}
+                if which == "applied" and set(value) == legacy_keys and value.get("read_only") is True and value.get("timestamp_storage") == "UTC":
+                    legacy = MonitorConfig(value["network"], value["interval_seconds"], value["timeout_seconds"],
+                        value["workers"], value["retention_seconds"], value["interface"],
+                        value["arp_discovery_interval_seconds"], value["icmp_discovery_interval_seconds"],
+                        value["tcp_interval_seconds"], value["discovery_workers"],
+                        value["tcp_discovery_workers"], value["discovery_tick_interval_seconds"],
+                        value["retry_delays_seconds"], value["tcp_ports"])
+                    return "legacy", legacy
+                return "invalid", None
         except (ValueError, TypeError, json.JSONDecodeError):
-            return None
+            return "invalid", None
+
+    def latest_config_status(self):
+        """Read revision state without parsing JSON, safe even when it is corrupt."""
+        with self.lock:
+            row = self.db.execute("SELECT status FROM config_revisions ORDER BY revision DESC LIMIT 1").fetchone()
+        return row["status"] if row else "absent"
 
     def audit_events(self):
         with self.lock:

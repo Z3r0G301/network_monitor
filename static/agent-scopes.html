@@ -23,14 +23,14 @@
   <section class="agent-card" aria-labelledby="local-agent-title">
     <div class="agent-card-heading">
       <div class="agent-avatar" aria-hidden="true">S</div>
-      <div class="agent-heading-copy"><div class="eyebrow">AGENTE PREDETERMINADO</div><h2 id="local-agent-title">Este servidor</h2><p>El servidor también ejecuta los sondeos de sus redes locales.</p></div>
+      <div class="agent-heading-copy"><div class="eyebrow">AGENTE</div><h2 id="local-agent-title">Este servidor</h2><p>Configuración y redes asignadas a este agente.</p></div>
       <span id="local-agent-status" class="agent-state">Cargando…</span>
     </div>
-    <div class="agent-facts"><div><span>Identificador</span><b>local</b></div><div><span>Tipo</span><b>Servidor y agente</b></div><div><span>Redes asignadas</span><b id="scope-count">—</b></div><div><span>Revisión aplicada</span><b id="agent-revision">—</b></div></div>
+    <div class="agent-facts"><div><span>Identificador</span><b id="agent-id-value">local</b></div><div><span>Tipo</span><b id="agent-kind-value">Servidor y agente</b></div><div><span>Redes asignadas</span><b id="scope-count">—</b></div><div><span>Revisión deseada</span><b id="agent-revision">—</b></div></div>
   </section>
 
   <section class="settings-panel" aria-labelledby="scopes-title">
-    <div class="settings-heading"><div><div class="eyebrow">REDES ASIGNADAS A ESTE SERVIDOR</div><h2 id="scopes-title">Redes monitoreadas</h2></div><button id="add-scope" type="button" class="primary-action" disabled>Agregar red</button></div>
+    <div class="settings-heading"><div><div id="scopes-eyebrow" class="eyebrow">REDES ASIGNADAS A ESTE SERVIDOR</div><h2 id="scopes-title">Redes monitoreadas</h2></div><button id="add-scope" type="button" class="primary-action" disabled>Agregar red</button></div>
     <p class="muted agent-help">Cada red conserva su identidad y métodos. Las redes nuevas se guardan deshabilitadas; habilítalas después de revisar el rango y confirmar que tienes autorización para sondearlo.</p>
     <div id="scope-list" class="scope-list" aria-live="polite"><div class="empty">Cargando redes…</div></div>
     <div id="remote-agents-note" class="remote-agents-note"><span aria-hidden="true">＋</span><div><b>¿Necesitas otro agente?</b><p>Los agentes remotos aparecerán aquí cuando los vincules con este servidor.</p></div></div>

@@ -58,6 +58,12 @@ async function refreshAgentShell(route) {
     if(title) title.textContent=selected.key==='overview'?agent.display_name:selected.label;
     document.title=`${agent.display_name} · SOC Host Monitor`;
     if(subtitle) subtitle.textContent=agent.kind==='local'?'Agente local integrado en este servidor':'Agente remoto';
+    const adminPanel=document.querySelector('#remote-agent-admin');
+    if(adminPanel) {
+      adminPanel.hidden=agent.kind!=='remote';
+      const nameInput=document.querySelector('#remote-agent-name');
+      if(nameInput && document.activeElement!==nameInput) nameInput.value=agent.display_name;
+    }
     const safeName=escapeAgentShellText(agent.display_name), safeId=escapeAgentShellText(agent.agent_id), safeHealth=escapeAgentShellText(agent.health || 'UNKNOWN');
     if(summary) summary.innerHTML=`<div class="agent-card-heading"><div class="agent-avatar" aria-hidden="true">${escapeAgentShellText(String(agent.display_name).slice(0,1).toUpperCase())}</div><div class="agent-heading-copy"><div class="eyebrow">${agent.kind==='local'?'AGENTE LOCAL':'AGENTE REMOTO'}</div><h2>${safeName}</h2><p>Identificador <code>${safeId}</code></p></div><span class="agent-state">${safeHealth}</span></div><div class="agent-facts"><div><span>Scopes</span><b>${scopes.length}</b></div><div><span>Habilitados</span><b>${scopes.filter(scope=>scope.enabled).length}</b></div><div><span>Revisión aplicada</span><b>${escapeAgentShellText(agent.applied_revision ?? '—')}</b></div><div><span>Tipo</span><b>${agent.kind==='local'?'Servidor y agente':'Remoto'}</b></div></div>`;
     if(viewTitle) viewTitle.textContent=selected.label;
@@ -87,6 +93,36 @@ function initializeAgentShell() {
   nav.dataset.agentContextKey=JSON.stringify([route.agentId,route.view,route.scopeId || null]);
   refreshAgentShell.loaded=false;
   refreshAgentShell(route);
+  const renameButton=document.querySelector('#rename-remote-agent');
+  if(renameButton) renameButton.addEventListener('click',async()=>{
+    const status=document.querySelector('#remote-agent-admin-status');
+    try {
+      const session=await fetch('/api/auth/session',{cache:'no-store'}).then(response=>response.json());
+      if(!session.authenticated) throw new Error('Inicia sesión desde Configuración antes de administrar agentes.');
+      const response=await fetch(`/api/agents/${encodeURIComponent(route.agentId)}/rename`,{
+        method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':session.csrf_token},
+        body:JSON.stringify({display_name:document.querySelector('#remote-agent-name').value.trim()})});
+      const result=await response.json();
+      if(!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
+      status.textContent='Nombre actualizado.';
+      refreshAgentShell(route);
+    } catch(error) { status.textContent=error.message; }
+  });
+  const revokeButton=document.querySelector('#revoke-remote-agent');
+  if(revokeButton) revokeButton.addEventListener('click',async()=>{
+    const status=document.querySelector('#remote-agent-admin-status');
+    if(!window.confirm('Revocar este agente impedirá que vuelva a autenticarse. Si está desconectado, dejará de sondear al vencer su lease (máximo 15 segundos). ¿Continuar?')) return;
+    try {
+      const session=await fetch('/api/auth/session',{cache:'no-store'}).then(response=>response.json());
+      if(!session.authenticated) throw new Error('Inicia sesión desde Configuración antes de administrar agentes.');
+      const response=await fetch(`/api/agents/${encodeURIComponent(route.agentId)}`,{method:'DELETE',headers:{'X-CSRF-Token':session.csrf_token}});
+      const result=await response.json();
+      if(!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
+      status.textContent='Agente revocado. Su lease de sondeo vence en un máximo de 15 segundos.';
+      revokeButton.disabled=true;
+      refreshAgentShell(route);
+    } catch(error) { status.textContent=error.message; }
+  });
   setInterval(()=>refreshAgentShell(route),5000);
 }
 

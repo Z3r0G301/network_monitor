@@ -136,7 +136,7 @@ class AuthTests(unittest.TestCase):
         self.store.close()
         self.store=AdminStore(path,{"read_only":True})
         self.assertEqual([tuple(r) for r in self.store.db.execute("SELECT * FROM config_revisions")],[tuple(r) for r in revisions])
-        self.assertEqual(self.store.public_snapshot({"read_only":True})["schema_version"],3)
+        self.assertEqual(self.store.public_snapshot({"read_only":True})["schema_version"],5)
         self.assertTrue(self.store.public_snapshot({"read_only":True})["available"])
 
 

@@ -21,12 +21,13 @@ function agentPageHarness(initialConfig,confirm=()=>true) {
     window:{confirm},
     fetch:async(url,options={})=>{
       calls.push({url,options});
-      if(url==='/api/config/scopes'){
+      if(url==='/api/agents/local/scopes'){
         const payload=JSON.parse(options.body);
         state.config={...state.config,...payload,revision:state.config.revision+1};
         return {ok:true,status:200,json:async()=>({revision:state.config.revision,applied:true})};
       }
       if(url==='/api/config')return {ok:true,status:200,json:async()=>state.config};
+      if(url==='/api/agents/local')return {ok:true,status:200,json:async()=>({agent:{agent_id:'local',display_name:'Este servidor',desired_revision:state.config.revision},scopes:state.config.scopes})};
       throw new Error(`Unexpected request ${url}`);
     }});
   vm.runInContext(source.slice(0,source.indexOf('\ninitializeAgents();')),harnessContext);
@@ -75,6 +76,12 @@ test('changing an active scope target requires a separate re-enable action',()=>
   const old={enabled:true,cidr:'192.0.2.0/24',mode:'l2',interface:'eth0'};
   assert.equal(context.scopeTargetChanged(old,{cidr:'198.51.100.0/24',mode:'l2',interface:'eth0'}),true);
   assert.equal(context.scopeTargetChanged(old,{cidr:old.cidr,mode:'l2',interface:'eth0'}),false);
+});
+
+test('changing active scope methods or TCP ports also disables before saving',()=>{
+  const existing={cidr:'192.0.2.0/24',mode:'l2',interface:'eth0',methods:['icmp'],enabled:true,probe_profile:{tcp_ports:[80,443]}};
+  assert.equal(context.scopeTargetChanged(existing,{...existing,methods:['icmp','arp']}),true);
+  assert.equal(context.scopeTargetChanged(existing,{...existing,probe_profile:{tcp_ports:[443,8080]}}),true);
 });
 
 test('runtime payload preserves global settings and all other agent scopes',()=>{
@@ -248,7 +255,7 @@ test('submitting the real scope form saves the new scope disabled and preserves 
 
   await h.run('saveScope({preventDefault(){}})');
 
-  const write=h.calls.find(call=>call.url==='/api/config/scopes');
+  const write=h.calls.find(call=>call.url==='/api/agents/local/scopes');
   assert.ok(write);
   const payload=JSON.parse(write.options.body);
   assert.equal(payload.global_workers,48);
@@ -270,6 +277,6 @@ test('scope activation asks for confirmation and sends nothing when declined',as
 
   confirmed=true;
   await h.run("toggleScope('scope-2')");
-  const payload=JSON.parse(h.calls.find(call=>call.url==='/api/config/scopes').options.body);
+  const payload=JSON.parse(h.calls.find(call=>call.url==='/api/agents/local/scopes').options.body);
   assert.equal(payload.scopes[0].enabled,true);
 });

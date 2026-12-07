@@ -92,6 +92,10 @@ def make_agent_handler(admin, store=None):
                     return
                 try:
                     payload = self._request_json(MAX_CONTROL_BODY)
+                    desired = admin.get_agent_control_config(agent["agent_id"])
+                    if not desired:
+                        self._json(503, {"error": "agent configuration is not authorized for execution"})
+                        return
                     ok = admin.record_agent_control(
                         agent["agent_id"], payload.get("reported_revision"),
                         payload.get("protocol_version"), payload.get("capabilities"),
@@ -99,10 +103,6 @@ def make_agent_handler(admin, store=None):
                     )
                     if not ok:
                         self._json(400, {"error": "invalid agent control state"})
-                        return
-                    desired = admin.get_agent_runtime_config(agent["agent_id"])
-                    if not desired:
-                        self._json(503, {"error": "agent configuration unavailable"})
                         return
                     self._json(200, {
                         "agent_id": agent["agent_id"],
@@ -125,9 +125,9 @@ def make_agent_handler(admin, store=None):
                 try:
                     payload = self._request_json(MAX_OBSERVATION_BODY)
                     revision = payload.get("revision")
-                    desired = admin.get_agent_runtime_config(agent["agent_id"])
+                    desired = admin.get_agent_applied_config(agent["agent_id"])
                     if (not desired or isinstance(revision, bool) or not isinstance(revision, int)
-                            or revision != desired["revision"]):
+                            or revision < 1 or revision > desired["revision"]):
                         self._json(409, {"error": "agent configuration revision changed"})
                         return
                     result = store.ingest_agent_observations(agent["agent_id"], payload.get("boot_id"),
@@ -135,6 +135,29 @@ def make_agent_handler(admin, store=None):
                     self._json(200, result)
                 except (ValueError, TypeError, json.JSONDecodeError):
                     self._json(400, {"error": "invalid observation batch"})
+                return
+
+            if self.path == "/api/agent/v1/telemetry":
+                agent = self._bearer_agent()
+                if not agent:
+                    self._json(401, {"error": "agent authentication required"})
+                    return
+                if store is None:
+                    self._json(503, {"error": "telemetry store unavailable"})
+                    return
+                try:
+                    payload=self._request_json(MAX_OBSERVATION_BODY)
+                    revision=payload.get("revision")
+                    desired=admin.get_agent_applied_config(agent["agent_id"])
+                    if (not desired or isinstance(revision,bool) or not isinstance(revision,int)
+                            or revision<1 or revision>desired["revision"]):
+                        self._json(409,{"error":"agent configuration revision changed"})
+                        return
+                    result=store.ingest_agent_telemetry(agent["agent_id"],payload.get("boot_id"),
+                        payload.get("events"),desired["revision"])
+                    self._json(200,result)
+                except (ValueError,TypeError,json.JSONDecodeError):
+                    self._json(400,{"error":"invalid probe telemetry"})
                 return
 
             self._json(404, {"error": "not found"})

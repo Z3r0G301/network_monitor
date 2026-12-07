@@ -1,5 +1,5 @@
 /* Configuración de redes asignadas a los agentes desde una página aislada. */
-const agentPage = {config:null, csrfToken:null, editingId:null};
+const agentPage = {config:null, csrfToken:null, editingId:null, agentId:typeof currentAgentContext==='function' ? currentAgentContext().agentId : 'local'};
 
 const DEFAULT_PROFILE = Object.freeze({
   interval_seconds:5, timeout_seconds:1, retry_delays_seconds:[1,2],
@@ -53,7 +53,7 @@ function normalizeCidr(value) {
   return `${normalized}/${prefix}`;
 }
 
-function buildScope(form, scopes=[], existing=null) {
+function buildScope(form, scopes=[], existing=null, collectorId='local') {
   const mode=form.mode === 'l3' ? 'l3' : 'l2';
   const methods=[...new Set((form.methods || []).map(value=>String(value).toLowerCase()))]
     .filter(method=>['icmp','arp','tcp'].includes(method) && !(mode==='l3' && method==='arp'));
@@ -75,26 +75,31 @@ function buildScope(form, scopes=[], existing=null) {
   return {
     id:existing?.id || crypto.randomUUID(), slug, name,
     cidr:normalizeCidr(form.cidr), mode,
-    collector_id:'local', interface:String(form.interface || '').trim() || null,
+    collector_id:collectorId, interface:String(form.interface || '').trim() || null,
     methods, enabled:existing ? existing.enabled === true : false,
     probe_profile:profile
   };
 }
 
 function buildRuntimePayload(config,scopes) {
-  return {scopes,global_workers:config.global_workers,retention_seconds:config.retention_seconds};
+  return {scopes,base_agent_revision:config.revision,global_workers:config.global_workers,retention_seconds:config.retention_seconds};
 }
 
-async function sendRuntimeConfig(payload,csrfToken,request=fetch) {
+async function sendRuntimeConfig(payload,csrfToken,request=fetch,agentId='local') {
   if (!csrfToken) return {ok:false,unauthorized:true};
-  const response=await request('/api/config/scopes',{method:'PUT',headers:{'Content-Type':'application/json','X-CSRF-Token':csrfToken},body:JSON.stringify(payload)});
+  const response=await request(`/api/agents/${encodeURIComponent(agentId)}/scopes`,{method:'PUT',headers:{'Content-Type':'application/json','X-CSRF-Token':csrfToken},body:JSON.stringify(payload)});
   const result=await response.json();
   if (!response.ok) return {ok:false,unauthorized:response.status===401 || response.status===403,error:result.error || result.code || `HTTP ${response.status}`};
   return {ok:true,result};
 }
 
 function scopeTargetChanged(existing,candidate) {
-  return Boolean(existing && (existing.cidr!==candidate.cidr || existing.mode!==candidate.mode || existing.interface!==candidate.interface));
+  if(!existing) return false;
+  const methodsChanged=JSON.stringify([...(existing.methods || [])].sort())!==JSON.stringify([...(candidate.methods || [])].sort());
+  const oldPorts=existing.probe_profile?.tcp_ports || [], newPorts=candidate.probe_profile?.tcp_ports || [];
+  const portsChanged=JSON.stringify([...oldPorts].sort((a,b)=>a-b))!==JSON.stringify([...newPorts].sort((a,b)=>a-b));
+  return existing.cidr!==candidate.cidr || existing.mode!==candidate.mode
+    || existing.interface!==candidate.interface || methodsChanged || portsChanged;
 }
 
 function escapeAgentHtml(value) {
@@ -123,7 +128,17 @@ function renderAgentScopes() {
   const config=agentPage.config, list=document.querySelector('#scope-list');
   if (!config || !list) return;
   document.querySelector('#add-scope').disabled=false;
-  const scopes=(config.scopes || []).filter(scope=>scope.collector_id==='local');
+  const scopes=(config.scopes || []).filter(scope=>scope.collector_id===agentPage.agentId);
+  const details=agentPage.agent || {};
+  const title=document.querySelector('#local-agent-title');
+  if(title) title.textContent=details.display_name || (agentPage.agentId==='local'?'Este servidor':'Agente');
+  const agentIdValue=document.querySelector('#agent-id-value'); if(agentIdValue) agentIdValue.textContent=agentPage.agentId;
+  const kindValue=document.querySelector('#agent-kind-value'); if(kindValue) kindValue.textContent=agentPage.agentId==='local'?'Servidor y agente':'Agente remoto';
+  const remoteNote=document.querySelector('#remote-agents-note'); if(remoteNote) remoteNote.hidden=agentPage.agentId!=='local';
+  const heading=document.querySelector('#scopes-title');
+  if(heading) heading.textContent=`Redes de ${details.display_name || agentPage.agentId}`;
+  const eyebrow=document.querySelector('#scopes-eyebrow');
+  if(eyebrow) eyebrow.textContent=`REDES ASIGNADAS A ${String(details.display_name || agentPage.agentId).toUpperCase()}`;
   document.querySelector('#scope-count').textContent=String(scopes.length);
   document.querySelector('#agent-revision').textContent=String(config.revision ?? '—');
   const active=scopes.filter(scope=>scope.enabled).length;
@@ -145,9 +160,16 @@ function renderAgentScopes() {
 async function loadAgentConfig() {
   const status=document.querySelector('#agents-status');
   try {
-    const response=await fetch('/api/config',{cache:'no-store'});
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    agentPage.config=await response.json();
+    const [runtimeResponse,agentResponse]=await Promise.all([
+      fetch('/api/config',{cache:'no-store'}),
+      fetch(`/api/agents/${encodeURIComponent(agentPage.agentId)}`,{cache:'no-store'})
+    ]);
+    if (!runtimeResponse.ok || !agentResponse.ok) throw new Error(`HTTP ${!runtimeResponse.ok?runtimeResponse.status:agentResponse.status}`);
+    const runtime=await runtimeResponse.json(), agentPayload=await agentResponse.json();
+    agentPage.agent=agentPayload.agent;
+    agentPage.config={revision:agentPayload.agent.desired_revision ?? runtime.revision,
+      global_workers:runtime.global_workers,retention_seconds:runtime.retention_seconds,
+      scopes:agentPayload.scopes || []};
     renderAgentScopes();
     status.textContent='Configuración cargada. Los cambios requieren una sesión administrativa.';
     return agentPage.config;
@@ -203,7 +225,7 @@ async function applyAgentScopes(scopes, successMessage) {
   const button=document.querySelector('#scope-submit'); button.disabled=true;
   try {
     const payload=buildRuntimePayload(agentPage.config,scopes);
-    const outcome=await sendRuntimeConfig(payload,agentPage.csrfToken);
+    const outcome=await sendRuntimeConfig(payload,agentPage.csrfToken,fetch,agentPage.agentId);
     if (!outcome.ok && outcome.unauthorized) {
       await loadAgentSession();
       throw new Error('La sesión expiró o cambió. Inicia sesión otra vez y vuelve a guardar; el cambio no se reintentó automáticamente.');
@@ -225,7 +247,7 @@ async function saveScope(event) {
   try {
     const current=agentPage.config.scopes || [];
     const existing=current.find(item=>item.id===agentPage.editingId) || null;
-    const candidate=buildScope(form,current,existing);
+    const candidate=buildScope(form,current,existing,agentPage.agentId);
     if (!candidate.name) throw new Error('Escribe un nombre para identificar la red.');
     if (!candidate.cidr) throw new Error('Escribe el rango de red en formato CIDR.');
     if (!candidate.interface) throw new Error('Indica la interfaz de salida para este agente.');

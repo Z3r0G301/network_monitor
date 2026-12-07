@@ -24,8 +24,14 @@
 
 ## Dominio de agentes
 
-- `local` es el único agente ejecutable en esta fase; no crear filas remotas ni simular heartbeat o capacidades remotas.
+- `local` ejecuta los sondeos del modo `server`. El modo `agent` solo usa la identidad recibida durante un enrolamiento válido; no inventar agentes, scopes ni heartbeats.
+- Un agente remoto comienza sin scopes. Asignar scopes desde su contexto en la interfaz; una red nueva siempre queda deshabilitada hasta confirmación explícita.
+- El lease autenticado de 15 segundos es obligatorio antes de cada proceso de sondeo remoto; si caduca o no puede renovarse, no iniciar más comandos. No confiar en hora enviada por el agente.
+- La invitación es secreto de un solo uso y se muestra una vez. Nunca ponerla en argumentos de proceso, logs, bitácora versionada ni respuestas de catálogo. El estado local del agente debe seguir privado (0600) y su TLS pin debe validarse antes de enviar credenciales.
+- El listener de agentes usa HTTPS dedicado en 8443 y solo rutas `/api/agent/v1/*`; no montar UI, inventario ni APIs de usuario en ese puerto.
+- Las observaciones remotas deben entrar por lotes acotados y transaccionales. Mantener el orden, deduplicar por agente/arranque/secuencia y rechazar una repetición conflictiva sin reemitir eventos.
 - Cada consulta API/SSE contextual valida `agent_id` y que `scope_id` pertenezca a ese agente antes de leer o transmitir inventario.
 - Monitor global presenta salud y eventos con su procedencia; no incluye IPAM ni fusiona hosts entre scopes. Hosts/IPAM selecciona un scope dentro del agente.
-- La migración administrativa a schema 3 conserva scopes runtime, sus estados, revisiones e inventario; no debe activar sondeos ni emitir probes.
+- Las migraciones administrativas conservan usuarios, scopes runtime, sus estados, revisiones e inventario; no deben activar sondeos ni emitir probes.
+- En arranque, runtime aplicado ilegible o de esquema desconocido significa fail-closed antes de abrir/migrar la base de hosts o construir el scheduler. Solo se acepta el formato legacy reconocido para convertir una instalación existente.
 - Mantener Configuración del agente separada de TLS, autenticación, retención y preferencias globales del servidor.

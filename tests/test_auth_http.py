@@ -1,10 +1,12 @@
 """Authentication over real TLS, using temporary users, keys and databases."""
 import json
+import hashlib
 import ssl
 import subprocess
 import tempfile
 import threading
 import unittest
+from contextlib import nullcontext
 from http.client import HTTPSConnection
 from pathlib import Path
 from unittest.mock import Mock
@@ -41,7 +43,10 @@ class AuthHTTPTests(unittest.TestCase):
         self.coordinator = Mock()
         self.coordinator.config.return_value = self.runtime
         self.coordinator.apply.return_value = SimpleNamespace(applied=True, code=None)
-        self.server = TLSHTTPServer(("127.0.0.1", 0), make_handler(self.store, Path(__file__).parents[1] / "static", self.runtime, self.admin, self.auth, coordinator=self.coordinator), create_tls_context(self.cert, self.key))
+        self.coordinator.configuration_transaction = lambda: nullcontext()
+        cert_der = ssl.PEM_cert_to_DER_cert(self.cert.read_text())
+        self.fingerprint = hashlib.sha256(cert_der).hexdigest()
+        self.server = TLSHTTPServer(("127.0.0.1", 0), make_handler(self.store, Path(__file__).parents[1] / "static", self.runtime, self.admin, self.auth, coordinator=self.coordinator, cert_fingerprint=self.fingerprint), create_tls_context(self.cert, self.key))
         self.origin = f"https://127.0.0.1:{self.server.server_port}"
         self.auth.origin = self.origin
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -84,12 +89,26 @@ class AuthHTTPTests(unittest.TestCase):
         self.assertEqual(status,200)
         self.assertFalse(json.loads(self.request("GET", "/api/auth/session", headers={"Cookie":cookie})[2])["authenticated"])
 
+    def test_agent_invitation_requires_admin_csrf_and_returns_single_use_token(self):
+        self.assertEqual(self.request("POST", "/api/agent-invitations", {}, {"Content-Type":"application/json"})[0], 401)
+        cookie, csrf, _ = self.login()
+        status, _, body = self.request("POST", "/api/agent-invitations", {}, {
+            "Content-Type":"application/json", "Cookie":cookie, "Origin":self.origin, "X-CSRF-Token":csrf,
+        })
+        self.assertEqual(status, 201)
+        invite = json.loads(body)
+        self.assertTrue(invite["token"].startswith("v1." + self.fingerprint + "."))
+        self.assertEqual(invite["expires_in_seconds"], 900)
+        self.assertEqual(invite["command"], "python3 monitor.py --mode agent --enroll")
+        self.assertNotIn("token", json.dumps(self.admin.snapshot()))
+
     def test_agents_page_and_script_are_served_as_separate_assets(self):
         status, headers, page = self.request("GET", "/agents")
         self.assertEqual(status, 200)
         self.assertIn("text/html", headers["Content-Type"])
         self.assertIn(b"Agentes", page)
         self.assertIn(b"DOMINIO DE AGENTES", page)
+        self.assertIn(b"Agregar agente", page)
         status, headers, script = self.request("GET", "/agents.js")
         self.assertEqual(status, 200)
         self.assertIn("javascript", headers["Content-Type"])
@@ -191,6 +210,96 @@ class AuthHTTPTests(unittest.TestCase):
         self.assertEqual(remote["reported_revision"], 1)
         self.assertIsNotNone(remote["last_seen"])
         self.assertEqual(remote["scope_count"], 0)
+
+    def _enroll_remote_agent(self):
+        from backend.agent_protocol import credential_digest, generate_agent_credential
+        invitation=self.admin.create_invitation("operator",self.fingerprint)
+        credential=generate_agent_credential()
+        enrolled=self.admin.consume_invitation(invitation["token"],"k"*22,credential_digest(credential),"remote-east")
+        return enrolled["agent_id"]
+
+    def test_agent_scope_update_is_agent_scoped_and_uses_base_revision(self):
+        agent_id=self._enroll_remote_agent()
+        candidate=ScopeSpec.from_mapping({**self.scope.public_dict(),"id":str(uuid4()),"slug":"remote-net",
+            "name":"Remote net","collector_id":agent_id,"cidr":"203.0.113.0/30","enabled":False})
+        base=self.admin.get_agent_runtime_config(agent_id)["revision"]
+        cookie,csrf,_=self.login()
+        headers={"Content-Type":"application/json","Cookie":cookie,"Origin":self.origin,"X-CSRF-Token":csrf}
+        status,_,body=self.request("PUT",f"/api/agents/{agent_id}/scopes",{
+            "base_agent_revision":base,"scopes":[candidate.public_dict()]},headers)
+        self.assertEqual(status,200,body)
+        applied=self.coordinator.apply.call_args.args[1]
+        self.assertEqual({scope.collector_id for scope in applied.scopes},{"local",agent_id})
+        self.assertFalse(next(scope for scope in applied.scopes if scope.id==candidate.id).enabled)
+        self.assertEqual(self.admin.get_agent_runtime_config(agent_id)["config"]["scopes"][0]["id"],candidate.id)
+
+        stale_status,_,stale_body=self.request("PUT",f"/api/agents/{agent_id}/scopes",{
+            "base_agent_revision":base,"scopes":[]},headers)
+        self.assertEqual(stale_status,409)
+        self.assertIn(b"changed",stale_body)
+
+    def test_agent_scope_update_rejects_foreign_owner_before_persisting(self):
+        agent_id=self._enroll_remote_agent()
+        foreign=ScopeSpec.from_mapping({**self.scope.public_dict(),"id":str(uuid4()),"slug":"foreign-net",
+            "collector_id":"local","cidr":"203.0.113.0/30","enabled":False})
+        before=self.admin.snapshot()["desired_revision"]
+        cookie,csrf,_=self.login()
+        status,_,body=self.request("PUT",f"/api/agents/{agent_id}/scopes",{
+            "base_agent_revision":1,"scopes":[foreign.public_dict()]},
+            {"Content-Type":"application/json","Cookie":cookie,"Origin":self.origin,"X-CSRF-Token":csrf})
+        self.assertEqual(status,400)
+        self.assertIn(b"collector_id",body)
+        self.assertEqual(self.admin.snapshot()["desired_revision"],before)
+        self.coordinator.apply.assert_not_called()
+
+    def test_remote_agent_can_be_renamed_and_revoked_with_session_and_csrf(self):
+        agent_id=self._enroll_remote_agent()
+        cookie,csrf,_=self.login()
+        headers={"Content-Type":"application/json","Cookie":cookie,"Origin":self.origin,"X-CSRF-Token":csrf}
+        status,_,_=self.request("POST",f"/api/agents/{agent_id}/rename",{"display_name":"Borde norte"},headers)
+        self.assertEqual(status,200)
+        self.assertEqual(self.admin.get_agent(agent_id)["display_name"],"Borde norte")
+        status,_,body=self.request("DELETE",f"/api/agents/{agent_id}",headers=headers)
+        self.assertEqual(status,200)
+        self.assertFalse(self.admin.get_agent(agent_id)["enabled"])
+        self.assertIn(b"15",body)
+
+    def test_remote_state_uses_remote_heartbeat_and_probe_telemetry_not_server_monitor(self):
+        agent_id=self._enroll_remote_agent()
+        remote_scope=ScopeSpec.from_mapping({**self.scope.public_dict(),"id":str(uuid4()),"slug":"remote-view",
+            "collector_id":agent_id,"cidr":"203.0.113.0/30","enabled":True})
+        self.coordinator.config.return_value=RuntimeConfig(3,(self.scope,remote_scope),2,900)
+        heartbeat=__import__("time").time()
+        self.assertTrue(self.admin.record_agent_control(agent_id,1,1,["icmp"],"SCANNING",now=heartbeat))
+        self.store.recent_agent_probes.return_value=[{"probe_id":"live-1","agent_id":agent_id,"scope_id":remote_scope.id}]
+        self.store.active_hosts.return_value=[]
+        self.store.events.return_value=[]
+
+        status,_,body=self.request("GET",f"/api/agents/{agent_id}/state?scope_id={remote_scope.id}")
+
+        self.assertEqual(status,200)
+        payload=json.loads(body)
+        self.assertEqual(payload["agent"]["scan_status"],"SCANNING")
+        self.assertEqual(payload["agent"]["heartbeat_at"],heartbeat)
+        self.assertEqual(payload["agent"]["recent_probes"],[{"probe_id":"live-1","agent_id":agent_id,"scope_id":remote_scope.id}])
+        self.store.recent_agent_probes.assert_called_with(agent_id,remote_scope.id,payload["generated_at"])
+
+    def test_revoking_agent_pauses_only_its_scopes_and_preserves_other_agent_runtime(self):
+        agent_id=self._enroll_remote_agent()
+        remote_scope=ScopeSpec.from_mapping({**self.scope.public_dict(),"id":str(uuid4()),"slug":"remote-revoke",
+            "collector_id":agent_id,"cidr":"203.0.113.0/30","enabled":True})
+        self.coordinator.config.return_value=RuntimeConfig(3,(self.scope,remote_scope),2,900)
+        cookie,csrf,_=self.login()
+
+        status,_,body=self.request("DELETE",f"/api/agents/{agent_id}",headers={
+            "Cookie":cookie,"Origin":self.origin,"X-CSRF-Token":csrf})
+
+        self.assertEqual(status,200,body)
+        self.assertEqual(json.loads(body)["scopes_paused"],1)
+        applied=self.coordinator.apply.call_args.args[1]
+        self.assertEqual([scope.id for scope in applied.scopes],[self.scope.id])
+        self.assertFalse(self.admin.get_agent(agent_id)["enabled"])
+        self.assertEqual(self.admin.get_agent_runtime_config(agent_id)["config"]["scopes"],[])
 
     def test_agent_state_rejects_scope_owned_by_another_agent(self):
         foreign = ScopeSpec.from_mapping({**self.scope.public_dict(), "id":str(uuid4()), "collector_id":"remote-1"})
@@ -371,6 +480,20 @@ class AuthHTTPTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertTrue(json.loads(body)["applied"])
         self.coordinator.apply.assert_called_once()
+
+    def test_local_scope_save_preserves_remote_scopes(self):
+        agent_id = self._enroll_remote_agent()
+        remote = ScopeSpec.from_mapping({**self.scope.public_dict(), "id":str(uuid4()),
+            "slug":"remote-preserved", "name":"Remote preserved", "collector_id":agent_id,
+            "cidr":"203.0.113.0/30"})
+        self.coordinator.config.return_value = RuntimeConfig(2, (self.scope, remote), 2, 900)
+        cookie, csrf, _ = self.login()
+        status, _, body = self.request("PUT", "/api/config/scopes", self.runtime.public_snapshot(), {
+            "Content-Type":"application/json", "Cookie":cookie,
+            "Origin":self.origin, "X-CSRF-Token":csrf})
+        self.assertEqual(status, 200, body)
+        applied = self.coordinator.apply.call_args.args[1]
+        self.assertEqual({scope.id for scope in applied.scopes}, {self.scope.id, remote.id})
 
     def test_scope_configuration_rejects_unknown_collector_before_persisting_or_applying(self):
         cookie,csrf,_=self.login()

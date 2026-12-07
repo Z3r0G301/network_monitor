@@ -61,6 +61,70 @@ se consultan dentro de `/agents/local`. La vista **Monitor** en `/` es global:
 muestra la salud de agentes y las últimas actualizaciones con agente y scope de
 origen, sin mezclar el inventario IPAM.
 
+## Modo servidor y agentes remotos
+
+El modo predeterminado es `server`: ofrece la interfaz HTTPS y ejecuta también
+el agente local `local`. Mantiene el puerto web configurado (8088 en los
+ejemplos) y abre un listener TLS exclusivo para agentes en 8443. Permite ese
+puerto en el firewall solo desde las máquinas agente que deban conectarse.
+Ese listener no publica la interfaz web ni el inventario.
+
+Para enrolar otra máquina:
+
+1. En **Agentes**, pulsa **Agregar agente** con una sesión administrativa.
+   El servidor muestra un token de un solo uso que vence en 15 minutos.
+2. En la máquina que actuará como agente, instala este proyecto y ejecuta:
+
+   ```bash
+   python3 -m backend.app --mode agent --state /var/lib/network-monitor-agent/state.json --enroll
+   ```
+
+   Escribe la URL HTTPS del listener del servidor (por ejemplo,
+   `https://192.168.0.10:8443`), pega el token cuando el prompt oculto lo pida
+   y asigna un nombre. El agente verifica la huella exacta del certificado TLS
+   incorporada en la invitación antes de enviar el token o su credencial.
+   También se puede pasar `--server https://IP:8443`; el token sigue entrando
+   por el prompt oculto y nunca por argumentos ni historial del shell.
+3. El agente crea `/var/lib/network-monitor-agent/state.json` con permisos
+   `0600`, conserva su cola local hasta confirmar entrega y empieza sin scopes.
+   Aparecerá en **Agentes** en cuanto complete el enrolamiento.
+4. Desde `/agents/{id}/scopes`, asigna sus redes. Cada scope nuevo queda
+   deshabilitado; habilítalo explícitamente después de revisar CIDR, modo,
+   interfaz y métodos.
+
+La administración de un agente (nombre, scopes y revocación) ocurre desde el
+servidor. Este entrega solo la configuración del agente autenticado. El agente
+renueva un lease cada cinco segundos; si pierde conexión o se revoca, no inicia
+sondeos nuevos una vez vencidos los 15 segundos. Los eventos del servidor se
+basan en heartbeats recibidos, y no crean transiciones `DOWN` por desconexión.
+La cola local pausa nuevas sondas al llegar a 9.000 observaciones pendientes y
+tiene un límite de 10.000 registros o 16 MiB; la cola se reanuda al confirmar
+entregas. Si el servidor no está disponible durante mucho tiempo, el agente
+prioriza no perder ni duplicar observaciones frente a seguir escaneando.
+La revocación invalida la credencial inmediatamente. Para reemplazar una
+credencial perdida, revoca el agente en el servidor y crea una invitación
+nueva. Ejecuta `python3 -m backend.app --mode agent --reset-enrollment` (con
+`--state` apuntando al estado del servicio); el comando exige confirmar la
+revocación, conserva el estado anterior si el nuevo enrolamiento falla y
+descarta la cola de la identidad revocada al completar el reemplazo. Si rota el
+certificado TLS del servidor, enrola de nuevo el agente para aprobar la nueva
+huella explícitamente.
+
+Para usar la unidad systemd, crea el directorio de estado y enrola como el
+mismo usuario `network-monitor` que ejecutará el servicio:
+
+```bash
+sudo install -d -o network-monitor -g network-monitor -m 0700 /var/lib/network-monitor-agent
+sudo -u network-monitor /usr/bin/python3 -m backend.app --mode agent --state /var/lib/network-monitor-agent/state.json --enroll
+sudo systemctl enable --now soc-icmp-agent.service
+```
+
+La unidad usa esa misma ruta mediante `StateDirectory`; conserva el directorio
+y sus permisos al actualizar el paquete. El agente no abre puertos web ni
+recibe un scope por defecto. `--mode agent` omite la composición de servidor,
+sus bases, TLS local y listeners. El modo servidor sigue siendo compatible con la instalación
+actual y no necesita editar un JSON para enrolar máquinas.
+
 En `/agents/local/scopes`, las redes se crean y editan con formularios. El UUID
 interno y el slug se generan automáticamente; no hay que elegirlos ni editar
 JSON. Una red nueva queda deshabilitada y solo empieza a sondearse después de
@@ -75,9 +139,8 @@ La selección de scope pertenece al agente y se conserva de forma independiente
 por agente. **Hosts / IPAM** y **Topología** muestran un scope cada vez. **Eventos**
 agrupa actividad del agente e indica su scope. **Configuración** del agente
 muestra identidad, salud, revisión y métodos; TLS, autenticación, retención y
-preferencias globales siguen en `/settings`. La entidad remota, su enrolamiento
-y su transporte seguro todavía no están implementados; la interfaz no crea
-agentes remotos ficticios.
+preferencias globales siguen en `/settings`. Los agentes remotos se enrolan
+mediante invitaciones de un solo uso y quedan administrables desde su contexto.
 
 Las APIs principales son `GET /api/agents`, `GET /api/agents/{agent_id}`,
 `GET /api/agents/{agent_id}/state?scope_id=…`,

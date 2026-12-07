@@ -14,11 +14,13 @@ from .store import utc_iso
 class MonitorService:
     """Coordina las sondas sin conocer detalles de HTTP ni SQLite."""
 
-    def __init__(self, store, config, agent_id="local", lease=None):
+    def __init__(self, store, config, agent_id="local", lease=None, observation_sink=None, telemetry_sink=None):
         self.store = store
         self.config = config
         self.agent_id = agent_id
         self.lease = lease
+        self.observation_sink = observation_sink
+        self.telemetry_sink = telemetry_sink
         self._stop = threading.Event()
         self._status_lock = threading.RLock()
         self._cycle_id = 0
@@ -84,6 +86,10 @@ class MonitorService:
         # Server and agent processes can share one central revision snapshot,
         # but each scheduler receives only scopes assigned to its identity.
         agent_runtime = runtime.for_agent(self.agent_id)
+        # Do not spin the planner or emit synthetic probe lifecycle events
+        # while a remote agent has no fresh authorization lease.
+        if self.lease is not None and not self.lease.valid():
+            return []
         scopes = {scope.id: scope for scope in agent_runtime.scopes}
         if not scopes:
             return []
@@ -159,7 +165,10 @@ class MonitorService:
             probe_id = f"local-{self._cycle_id}-{event_id}"
             record = {"probe_id": probe_id, "ip": ip, "host_id": ip, "method": method, "port": str(target) if method == "tcp" else None, "target": str(target), "reason": reason, "attempt": 1, "started_at": started, "finished_at": None, "success": None, "latency_ms": None, "failure_kind": None, **provenance}
             self._probe_records[probe_id] = record
-            self._probe_events.append({"event_id": event_id, "sequence": event_id, "type": "probe_started", "agent_id": provenance.get("collector_id", "local"), "cycle_id": self._cycle_id, **record})
+            event={"event_id": event_id, "sequence": event_id, "type": "probe_started", "agent_id": provenance.get("collector_id", "local"), "cycle_id": self._cycle_id, **record}
+            self._probe_events.append(event)
+            if self.telemetry_sink:
+                self.telemetry_sink({key:value for key,value in event.items() if key not in ("event_id","sequence","cycle_id")})
             self._probe_condition.notify_all()
         try:
             result = runner()
@@ -179,7 +188,10 @@ class MonitorService:
                 self._last_probe_activity_at = finished
                 record.update({"finished_at": finished, "success": success, "latency_ms": latency, "failure_kind": failure_kind})
                 self._probe_sequence += 1
-                self._probe_events.append({"event_id": self._probe_sequence, "sequence": self._probe_sequence, "type": "probe_finished", "agent_id": provenance.get("collector_id", "local"), "cycle_id": self._cycle_id, **record})
+                event={"event_id": self._probe_sequence, "sequence": self._probe_sequence, "type": "probe_finished", "agent_id": provenance.get("collector_id", "local"), "cycle_id": self._cycle_id, **record}
+                self._probe_events.append(event)
+                if self.telemetry_sink:
+                    self.telemetry_sink({key:value for key,value in event.items() if key not in ("event_id","sequence","cycle_id")})
                 self._probe_condition.notify_all()
 
     def probe_events_since(self, cursor=0, timeout=1.0):
@@ -259,7 +271,7 @@ class MonitorService:
         if job.method == "icmp":
             result = self._probe(
                 "icmp", job.ip, job.ip,
-                lambda: ProbeResult(*ping_host(job.ip, scope.profile.timeout_seconds)),
+                lambda: self._run_if_leased(lambda: ProbeResult(*ping_host(job.ip, scope.profile.timeout_seconds))),
                 job.reason, provenance,
             )
         elif job.method == "arp":
@@ -270,13 +282,13 @@ class MonitorService:
                 return ProbeResult(up, latency, mac=mac)
             result = self._probe(
                 "arp", job.ip, job.ip,
-                arp_result,
+                lambda: self._run_if_leased(arp_result),
                 job.reason, provenance,
             )
         elif job.method == "tcp":
             result = self._probe(
                 "tcp", job.ip, job.target,
-                lambda: ProbeResult(*tcp_connect_host(job.ip, job.target, scope.profile.timeout_seconds)),
+                lambda: self._run_if_leased(lambda: ProbeResult(*tcp_connect_host(job.ip, job.target, scope.profile.timeout_seconds))),
                 job.reason, provenance,
             )
         else:
@@ -289,7 +301,18 @@ class MonitorService:
             return ProbeResult(result.success, result.latency_ms, "stale_result", result.mac)
         self.store.record_observation(scope, job.ip, job.method, result.success, mac=result.mac,
                                       target=job.target, latency_ms=result.latency_ms)
+        if self.observation_sink:
+            self.observation_sink({"scope_id": scope.id, "revision": job.config_revision,
+                "ip": job.ip, "method": job.method, "target": str(job.target),
+                "is_up": bool(result.success), "mac": result.mac,
+                "latency_ms": result.latency_ms, "observed_at": time.time()})
         return result
+
+    def _run_if_leased(self, runner):
+        """Recheck the remote lease immediately before starting a probe command."""
+        if self.lease is not None and not self.lease.valid():
+            return ProbeResult(False, None, "lease_expired")
+        return runner()
 
     def _run_once(self):
         """Ejecuta únicamente jobs vencidos con un presupuesto global."""

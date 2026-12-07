@@ -53,6 +53,24 @@ class AgentIngestTests(unittest.TestCase):
         self.assertEqual(result["expected_sequence"], 3)
         self.assertEqual(len(self.store.active_hosts(self.scope.id)), 1)
 
+    def test_probe_lifecycle_telemetry_has_server_cursor_and_deduplicates(self):
+        started={"client_event_id":"boot-aaaa:probe-1:probe_started","probe_id":"probe-1",
+            "scope_id":self.scope.id,"config_revision":2,"type":"probe_started","ip":"198.51.100.2",
+            "method":"icmp","target":"198.51.100.2","started_at":110.0}
+        finished={**started,"client_event_id":"boot-aaaa:probe-1:probe_finished","type":"probe_finished",
+            "finished_at":110.1,"success":True,"latency_ms":2.0}
+        first=self.store.ingest_agent_telemetry("agent-test","boot-aaaa",[started],2,now=110)
+        retry=self.store.ingest_agent_telemetry("agent-test","boot-aaaa",[started],2,now=111)
+        self.assertEqual(first["results"][0]["status"],"applied")
+        self.assertEqual(retry["results"][0]["status"],"duplicate")
+        live=self.store.recent_agent_probes("agent-test",self.scope.id,now=111)
+        self.assertEqual([event["probe_id"] for event in live],["probe-1"])
+        second=self.store.ingest_agent_telemetry("agent-test","boot-aaaa",[finished],2,now=112)
+        self.assertEqual(second["results"][0]["status"],"applied")
+        self.assertEqual(self.store.recent_agent_probes("agent-test",self.scope.id,now=112),[])
+        events=self.store.agent_probe_events_since(0,"agent-test",self.scope.id)
+        self.assertEqual([event["event_id"] for event in events],[1,2])
+
 
 if __name__ == "__main__":
     unittest.main()

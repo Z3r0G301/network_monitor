@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 import threading
+from contextlib import contextmanager
 
 
 @dataclass(frozen=True)
@@ -32,6 +33,12 @@ class RuntimeCoordinator:
         """Returns the immutable runtime used to validate dispatched jobs."""
         with self._lock:
             return self._config
+
+    @contextmanager
+    def configuration_transaction(self):
+        """Serialize read/merge/persist/apply across concurrent admin requests."""
+        with self._lock:
+            yield self._config
 
     def apply(self, revision, config):
         """Reconciles operational scopes before making a revision visible."""

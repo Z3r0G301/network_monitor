@@ -1,0 +1,27 @@
+[Unit]
+Description=SOC Discovery remote scanner agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=network-monitor
+Group=network-monitor
+UMask=0077
+WorkingDirectory=/opt/network-monitor
+StateDirectory=network-monitor-agent
+StateDirectoryMode=0700
+# Enrol interactively first with this account, then start this unit.
+ExecStart=/usr/bin/python3 -m backend.app --mode agent --state /var/lib/network-monitor-agent/state.json
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+CapabilityBoundingSet=CAP_NET_RAW
+AmbientCapabilities=CAP_NET_RAW
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/var/lib/network-monitor-agent
+
+[Install]
+WantedBy=multi-user.target

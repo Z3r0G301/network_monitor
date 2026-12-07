@@ -3,6 +3,8 @@ function escapeAgentDirectoryText(value) {
   return String(value ?? '').replace(/[&<>"']/g, character => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[character]));
 }
 
+let agentInviteControlsWired=false;
+
 function renderAgentCards(agents) {
   if (!Array.isArray(agents) || agents.length === 0) return '<div class="empty">Todavía no hay agentes registrados.</div>';
   return agents.map(agent => {
@@ -21,6 +23,7 @@ function renderAgentCards(agents) {
 }
 
 async function initializeAgentDirectory() {
+  if (!agentInviteControlsWired) { wireAgentInvitationControls(); agentInviteControlsWired=true; }
   const container = document.querySelector('#agent-directory');
   const status = document.querySelector('#agents-status');
   try {
@@ -33,6 +36,48 @@ async function initializeAgentDirectory() {
     container.textContent = 'No se pudo cargar la lista de agentes.';
     status.textContent = error.message;
   }
+}
+
+async function createAgentInvitation() {
+  const panel = document.querySelector('#agent-invitation');
+  const status = document.querySelector('#agent-invitation-status');
+  status.textContent = 'Verificando sesión…';
+  try {
+    const sessionResponse = await fetch('/api/auth/session', {cache:'no-store'});
+    const session = await sessionResponse.json();
+    if (!session.authenticated) {
+      status.textContent = session.configured
+        ? 'Inicia sesión en Configuración y vuelve a crear la invitación.'
+        : 'Primero crea la cuenta administradora en Configuración.';
+      panel.hidden = false;
+      return;
+    }
+    const response = await fetch('/api/agent-invitations', {
+      method:'POST', headers:{'Content-Type':'application/json', 'X-CSRF-Token':session.csrf_token}, body:'{}', cache:'no-store'
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
+    document.querySelector('#agent-invitation-token').value = result.token;
+    document.querySelector('#agent-install-command').textContent = result.command;
+    panel.hidden = false;
+    status.textContent = `Vence ${new Date(result.expires_at * 1000).toLocaleTimeString()}. Si se pierde, genera otra invitación.`;
+    panel.scrollIntoView({behavior:'smooth', block:'nearest'});
+  } catch (error) {
+    panel.hidden = false;
+    status.textContent = `No se pudo generar la invitación: ${error.message}`;
+  }
+}
+
+function wireAgentInvitationControls() {
+  document.querySelector('#add-agent').addEventListener('click', createAgentInvitation);
+  document.querySelector('#copy-agent-invitation').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(document.querySelector('#agent-invitation-token').value); document.querySelector('#agent-invitation-status').textContent = 'Token copiado. Compártelo solo con la máquina que vas a enrolar.'; }
+    catch (_) { document.querySelector('#agent-invitation-status').textContent = 'No se pudo copiar; selecciona el token y cópialo manualmente.'; }
+  });
+  document.querySelector('#copy-agent-command').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(document.querySelector('#agent-install-command').textContent); document.querySelector('#agent-invitation-status').textContent = 'Comando copiado.'; }
+    catch (_) { document.querySelector('#agent-invitation-status').textContent = 'No se pudo copiar el comando.'; }
+  });
 }
 
 initializeAgentDirectory();

@@ -3,6 +3,8 @@
 import tempfile
 import unittest
 from unittest.mock import patch
+import threading
+import time
 from pathlib import Path
 from uuid import uuid4
 
@@ -65,6 +67,34 @@ class ScopedStoreTests(unittest.TestCase):
         self.assertEqual(promoted["host_id"], host["host_id"])
         self.assertEqual(promoted["description"], "Office lamp")
         self.assertEqual(promoted["identity_kind"], "mac")
+
+    def test_configuration_transaction_serializes_concurrent_read_merge_apply_sections(self):
+        admin = AdminStore(Path(self.tmp.name) / "admin.sqlite3")
+        runtime = RuntimeCoordinator(self.store, admin, RuntimeConfig(1, (self.l2, self.l3), 4, 900))
+        first_entered = threading.Event()
+        release_first = threading.Event()
+        second_entered = threading.Event()
+        def first():
+            with runtime.configuration_transaction():
+                first_entered.set()
+                release_first.wait(2)
+        def second():
+            first_entered.wait(2)
+            with runtime.configuration_transaction():
+                second_entered.set()
+        first_thread = threading.Thread(target=first)
+        second_thread = threading.Thread(target=second)
+        try:
+            first_thread.start(); second_thread.start()
+            self.assertTrue(first_entered.wait(1))
+            time.sleep(0.05)
+            self.assertFalse(second_entered.is_set())
+            release_first.set()
+            self.assertTrue(second_entered.wait(1))
+        finally:
+            release_first.set()
+            first_thread.join(2); second_thread.join(2)
+            admin.close()
 
     def test_reused_ip_with_other_mac_does_not_inherit_metadata(self):
         old = self.store.record_observation(
