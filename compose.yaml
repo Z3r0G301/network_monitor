@@ -1,0 +1,104 @@
+services:
+  server:
+    image: ${SOC_IMAGE:-soc-discovery:local}
+    build:
+      context: .
+      args:
+        APP_UID: ${SOC_UID:-1000}
+        APP_GID: ${SOC_GID:-1000}
+    environment:
+      SOC_BIND: ${SOC_BIND:-127.0.0.1}
+      SOC_WEB_PORT: ${SOC_WEB_PORT:-8088}
+    network_mode: host
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_RAW
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    init: true
+    stop_grace_period: 30s
+    restart: unless-stopped
+    volumes:
+      - server-data:/var/lib/network-monitor
+      - ${SOC_TLS_CERT:-./tls/server-leaf.crt}:/run/tls/server-leaf.crt:ro
+      - ${SOC_TLS_KEY:-./tls/server.key}:/run/tls/server.key:ro
+    command:
+      - --mode
+      - server
+      - --bind
+      - ${SOC_BIND:-127.0.0.1}
+      - --port
+      - ${SOC_WEB_PORT:-8088}
+      - --agent-bind
+      - ${SOC_AGENT_BIND:-127.0.0.1}
+      - --agent-port
+      - ${SOC_AGENT_PORT:-8443}
+      - --public-origin
+      - ${SOC_PUBLIC_ORIGIN:-https://127.0.0.1:8088}
+      - --db
+      - /var/lib/network-monitor/monitor.sqlite3
+      - --admin-db
+      - /var/lib/network-monitor/admin.sqlite3
+      - --network
+      - 192.0.2.0/24
+      - --interface
+      - eth0
+      - --bootstrap-disabled
+      - --tls-cert
+      - /run/tls/server-leaf.crt
+      - --tls-key
+      - /run/tls/server.key
+    healthcheck:
+      test:
+        - CMD
+        - python3
+        - -c
+        - >-
+          import http.client,os,ssl; h=os.environ['SOC_BIND']; h='127.0.0.1' if h=='0.0.0.0' else ('::1' if h=='::' else h); c=http.client.HTTPSConnection(h,
+          int(os.environ['SOC_WEB_PORT']),context=ssl._create_unverified_context(),
+          timeout=2); c.request('GET','/api/auth/session'); r=c.getresponse();
+          raise SystemExit(0 if r.status == 200 else 1)
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  agent:
+    image: ${SOC_IMAGE:-soc-discovery:local}
+    build:
+      context: .
+      args:
+        APP_UID: ${SOC_UID:-1000}
+        APP_GID: ${SOC_GID:-1000}
+    profiles:
+      - agent
+    command:
+      - --mode
+      - agent
+      - --server
+      - ${SOC_SERVER_URL:?Set SOC_SERVER_URL in .env on the agent host}
+      - --state
+      - /var/lib/network-monitor-agent/state.json
+    network_mode: host
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_RAW
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    init: true
+    stop_grace_period: 30s
+    restart: unless-stopped
+    volumes:
+      - agent-state:/var/lib/network-monitor-agent
+
+volumes:
+  server-data:
+  agent-state:

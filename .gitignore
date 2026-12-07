@@ -18,6 +18,7 @@ data/*.sqlite3-shm
 *.env
 .env
 .env.*
+!/.env.example
 /tls/
 /.worktrees/
 *.log

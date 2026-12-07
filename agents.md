@@ -14,6 +14,9 @@
 - Ejecutar las pruebas relevantes y la suite completa antes de un commit funcional.
 - Mantener backend y frontend separados por contratos HTTP/SSE explícitos.
 - Las vistas que se actualizan en vivo deben conservar foco, selección, borradores, hover y elementos expandidos.
+- `docker compose config` valida la configuración sin iniciar servicios. No usar `up`, `run` ni builds de validación si pueden iniciar un colector con scopes activos; cualquier prueba de contenedor usa configuración nueva con scopes deshabilitados y volúmenes temporales.
+- La imagen ejecuta como usuario no root. No agregar `privileged` ni `NET_ADMIN`; `CAP_NET_RAW` y red host solo son necesarios para los colectores ICMP/ARP.
+- Mantener datos SQLite y estado/outbox de agentes en volúmenes persistentes; no copiar `.env`, TLS, bases o inventarios en la imagen. `docker compose down -v` borra los datos.
 
 ## Scopes de red
 

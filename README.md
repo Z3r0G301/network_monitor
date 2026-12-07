@@ -47,6 +47,93 @@ nueva no sondea una red hasta que una persona configure y habilite el scope en
 Agentes → Este servidor → Scopes. La actualización de un despliegue existente conserva su scope
 autorizado y su estado.
 
+## Docker Compose en Linux
+
+Compose usa una imagen común para server y agent. El servicio server se inicia
+por defecto e incluye el colector local; el servicio agent se inicia solo
+cuando se pide explícitamente. Los colectores usan red host para poder enviar
+ICMP/ARP por las interfaces reales. Esto requiere Docker Engine en Linux; el
+acceso L2 desde Docker Desktop en macOS/Windows depende de la VM y no está
+garantizado.
+
+1. Copia `.env.example` a `.env`. Ajusta `SOC_UID`/`SOC_GID` al usuario Linux
+   sin privilegios que poseerá los archivos TLS (ambos deben ser mayores que
+   cero), y cambia `SOC_PUBLIC_ORIGIN` y `SOC_SERVER_URL` por la dirección que
+   usarán el navegador y los agentes. Los binds `SOC_BIND` y `SOC_AGENT_BIND`
+   quedan en localhost en la plantilla. Para acceso desde otras máquinas,
+   configúralos a la IP LAN del servidor o `0.0.0.0`; restringe el firewall
+   para permitir el panel solo desde la red administradora y 8443 solo desde
+   los agentes autorizados. Con `network_mode: host`, los puertos se escuchan
+   directamente en el host y no se configuran bajo `ports` en Compose.
+2. Crea o instala el certificado TLS antes de arrancar. Para una prueba local
+   con IP, reemplaza la dirección en este ejemplo y en `SOC_PUBLIC_ORIGIN`:
+
+   ```bash
+   mkdir -p tls
+   openssl req -x509 -newkey rsa:3072 -nodes -sha256 -days 365 \
+     -subj "/CN=192.168.0.10" \
+     -addext "subjectAltName=IP:192.168.0.10" \
+     -keyout tls/server.key -out tls/server-leaf.crt
+   chmod 600 tls/server.key
+   ```
+
+   La llave se monta como solo lectura y el proceso corre con el UID/GID del
+   operador para poder leerla. Los certificados y `.env` no se copian a la
+   imagen ni se versionan.
+3. Valida y construye: `docker compose --env-file .env config --quiet` y
+   `docker compose --env-file .env build`.
+4. Inicia con `docker compose --env-file .env up -d`. Las bases viven en el
+   volumen nombrado `server-data`; una instalación nueva conserva el scope de
+   documentación deshabilitado. Configura y habilita scopes desde Agentes.
+
+Las imágenes se pueden reemplazar con `docker compose --env-file .env up -d
+--build`; las bases y el estado de agente sobreviven porque están en volúmenes,
+y los certificados están montados desde el host. `docker compose down` conserva
+los volúmenes; `docker compose down -v` los elimina. Los volúmenes no son un
+respaldo: inclúyelos en el plan de copias de Docker del host antes de actualizar
+esquemas. Para probar una reversión de imagen, etiqueta la imagen actual antes
+de reconstruir y selecciona esa etiqueta sin recompilar:
+
+```bash
+docker image tag soc-discovery:local soc-discovery:before-update
+SOC_IMAGE=soc-discovery:before-update docker compose --env-file .env up -d --no-build --force-recreate
+```
+
+Para probar cambios del repositorio sin reconstruir por cada edición:
+
+```bash
+docker compose --env-file .env -f compose.yaml -f compose.dev.yaml up -d --build
+```
+
+El override monta backend, static y `monitor.py` en modo solo lectura. Los
+cambios Python requieren reiniciar el contenedor; cambios de archivos estáticos
+se ven al refrescar el navegador. Ejecuta las pruebas Python y Node en el host.
+
+### Enrolar un agente remoto en Docker
+
+En la máquina Linux que actuará como agente, copia el repositorio y configura
+`.env` con el servidor HTTPS y los UID/GID locales. Ejecuta una vez el enrolamiento
+interactivo:
+
+```bash
+docker compose --env-file .env run --build --rm -it agent \
+  --mode agent \
+  --server https://192.168.0.10:8443 \
+  --state /var/lib/network-monitor-agent/state.json \
+  --enroll
+```
+
+Reemplaza la URL por la del servidor. Pega el token cuando lo solicite el prompt
+oculto. El estado y la cola quedan en el volumen `agent-state`; luego inicia el
+servicio persistente con `docker compose --env-file .env --profile agent up -d
+agent`. En el servidor, asigna los scopes desde la ficha del agente; quedan
+deshabilitados hasta que los habilites explícitamente.
+
+Tanto server como agent reciben únicamente `CAP_NET_RAW`, requieren `ping`,
+`iproute2` y `arping`, y no usan `privileged` ni `NET_ADMIN`. Un agente L2 debe
+tener la interfaz física correspondiente en el host Linux. Limita el puerto
+8443 en el firewall a las direcciones de los agentes enrolados.
+
 ## Scopes L2 y L3
 
 El servidor puede administrar varios segmentos IPv4. Cada uno tiene un ID

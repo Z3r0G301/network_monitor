@@ -1,0 +1,12 @@
+services:
+  server:
+    volumes:
+      - ./backend:/opt/network-monitor/backend:ro
+      - ./static:/opt/network-monitor/static:ro
+      - ./monitor.py:/opt/network-monitor/monitor.py:ro
+
+  agent:
+    volumes:
+      - ./backend:/opt/network-monitor/backend:ro
+      - ./static:/opt/network-monitor/static:ro
+      - ./monitor.py:/opt/network-monitor/monitor.py:ro
