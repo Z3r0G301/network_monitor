@@ -653,12 +653,32 @@ class MultiScopeSchedulerTests(unittest.TestCase):
                               "max_candidates": 16, "tcp_ports": [443]},
         })
 
-    def test_l3_tcp_discovery_runs_without_presence_and_with_one_slot(self):
+    def test_l3_discovery_runs_icmp_and_tcp_without_presence(self):
         l3 = self._scope("l3", "198.51.100.0/30", "l3")
         scheduler = MultiScopeScheduler(RuntimeConfig(7, (l3,), 4, 900))
-        jobs = scheduler.plan(0, {l3.id: {"retries": [], "known_checks": []}}, available_slots=1)
-        self.assertEqual([(job.scope_id, job.method, job.reason) for job in jobs], [(l3.id, "tcp", "discovery")])
-        self.assertEqual(jobs[0].config_revision, 7)
+        jobs = scheduler.plan(0, {l3.id: {"retries": [], "known_checks": []}}, available_slots=2)
+        self.assertEqual({job.method for job in jobs}, {"icmp", "tcp"})
+        self.assertTrue(all(job.scope_id == l3.id and job.reason == "discovery" for job in jobs))
+        self.assertTrue(all(job.config_revision == 7 for job in jobs))
+
+    def test_l2_discovery_continuously_schedules_icmp_arp_and_tcp(self):
+        l2 = self._scope("l2", "192.0.2.0/30", "l2")
+        scheduler = MultiScopeScheduler(RuntimeConfig(9, (l2,), 4, 900))
+        jobs = scheduler.plan(0, {l2.id: {"retries": [], "known_checks": []}}, available_slots=3)
+        self.assertEqual({job.method for job in jobs}, {"icmp", "arp", "tcp"})
+        self.assertTrue(all(job.reason == "discovery" for job in jobs))
+        self.assertTrue(all(job.ip == "192.0.2.1" for job in jobs))
+
+    def test_l2_discovery_obeys_rate_and_fairly_advances_with_one_slot(self):
+        arp_only = self._scope("l2", "192.0.2.0/30", "arp-only")
+        arp_only = ScopeSpec.from_mapping({**arp_only.public_dict(), "methods": ["arp"]})
+        scheduler = MultiScopeScheduler(RuntimeConfig(10, (arp_only,), 1, 900))
+        snapshot = {arp_only.id: {"retries": [], "known_checks": [], "in_flight": 0}}
+        first = scheduler.plan(0, snapshot, available_slots=1)
+        self.assertEqual([(job.method, job.ip) for job in first], [("arp", "192.0.2.1")])
+        self.assertEqual(scheduler.plan(0.05, snapshot, available_slots=1), [])
+        second = scheduler.plan(0.1, snapshot, available_slots=1)
+        self.assertEqual([(job.method, job.ip) for job in second], [("arp", "192.0.2.2")])
 
     def test_retry_preempts_discovery_in_another_scope(self):
         l2 = self._scope("l2", "192.0.2.0/30", "l2")
@@ -674,8 +694,8 @@ class MultiScopeSchedulerTests(unittest.TestCase):
         l3 = self._scope("l3", "198.51.100.0/30", "l3")
         scheduler = MultiScopeScheduler(RuntimeConfig(7, (l3,), 4, 900))
         snapshot = {l3.id: {"retries": [], "known_checks": [], "in_flight": 0}}
-        self.assertEqual(len(scheduler.plan(0, snapshot, 1)), 1)
-        self.assertEqual(scheduler.plan(0.05, snapshot, 1), [])
+        self.assertEqual({job.method for job in scheduler.plan(0, snapshot, 2)}, {"icmp", "tcp"})
+        self.assertEqual(scheduler.plan(0.05, snapshot, 2), [])
         self.assertEqual(scheduler.plan(1, {l3.id: {"retries": [], "known_checks": [], "in_flight": 4}}, 1), [])
 
     def test_service_dispatches_scoped_jobs_without_waiting_for_a_slow_probe(self):

@@ -37,12 +37,13 @@ class ScopedProbeJob:
 
 
 class MultiScopeScheduler:
-    """Fair, lazy planning for typed scopes while legacy scheduling remains live."""
+    """Plans steady/retry probes and rate-limited discovery for each allowed method."""
 
     def __init__(self, config):
         self.config = config
         self._cursor = {}
         self._last_discovery = {}
+        self._method_cursor = {}
         self._sequence = 0
 
     def _job(self, scope, row, method, target, reason):
@@ -72,6 +73,24 @@ class MultiScopeScheduler:
         self._cursor[key] = index + 1
         return self._address_at(scope, index // len(ports)), str(ports[index % len(ports)])
 
+    def _next_presence_discovery(self, scope, method):
+        """Walks the configured network for ICMP or L2 ARP evidence."""
+        address_count = self._address_count(scope)
+        if not address_count:
+            return None
+        key = (scope.id, method)
+        index = self._cursor.get(key, 0) % address_count
+        self._cursor[key] = index + 1
+        ip = self._address_at(scope, index)
+        return ip, ip
+
+    def _next_discovery(self, scope, method):
+        if method == "tcp":
+            return self._next_tcp_discovery(scope)
+        if method in ("icmp", "arp"):
+            return self._next_presence_discovery(scope, method)
+        return None
+
     def plan(self, now, snapshot, available_slots):
         """Returns retries first, then one bounded discovery candidate per scope."""
         selected = []
@@ -91,16 +110,33 @@ class MultiScopeScheduler:
             if len(selected) >= available_slots:
                 break
             values = snapshot.get(scope.id, {})
-            if (not scope.enabled or "tcp" not in scope.methods
-                    or int(values.get("in_flight", 0)) >= scope.profile.max_in_flight):
+            if not scope.enabled:
                 continue
-            last = self._last_discovery.get(scope.id)
-            if last is not None and now - last < 1 / scope.profile.discovery_rate_per_second:
+            methods = [method for method in ("icmp", "arp", "tcp") if method in scope.methods]
+            if not methods:
                 continue
-            candidate = self._next_tcp_discovery(scope)
-            if candidate:
-                selected.append(self._job(scope, None, "tcp", candidate, "discovery"))
-                self._last_discovery[scope.id] = now
+            in_flight = int(values.get("in_flight", 0))
+            planned = 0
+            if in_flight >= scope.profile.max_in_flight:
+                continue
+            start = self._method_cursor.get(scope.id, 0) % len(methods)
+            for offset in range(len(methods)):
+                if len(selected) >= available_slots:
+                    break
+                if in_flight + planned >= scope.profile.max_in_flight:
+                    break
+                method_index = (start + offset) % len(methods)
+                method = methods[method_index]
+                key = (scope.id, method)
+                last = self._last_discovery.get(key)
+                if last is not None and now - last < 1 / scope.profile.discovery_rate_per_second:
+                    continue
+                candidate = self._next_discovery(scope, method)
+                if candidate:
+                    selected.append(self._job(scope, None, method, candidate, "discovery"))
+                    self._last_discovery[key] = now
+                    self._method_cursor[scope.id] = (method_index + 1) % len(methods)
+                    planned += 1
         return selected
 
     def coverage_seconds(self, scope):
