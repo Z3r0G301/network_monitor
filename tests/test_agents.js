@@ -115,6 +115,13 @@ test('agent method controls are addressable by the form reader',()=>{
   assert.match(html,/id="add-scope"[^>]*disabled/);
 });
 
+test('remote-agent invitation note belongs to the agent directory, not a scope list',()=>{
+  const scopes=fs.readFileSync(path.join(__dirname,'../static/agent-scopes.html'),'utf8');
+  const directory=fs.readFileSync(path.join(__dirname,'../static/agents.html'),'utf8');
+  assert.doesNotMatch(scopes,/¿Necesitas otro agente\?/);
+  assert.match(directory,/¿Necesitas otro agente\?/);
+});
+
 test('agent directory renders only catalog records and links the local record to its context',()=>{
   const directory=fs.readFileSync(path.join(__dirname,'../static/agents.js'),'utf8');
   const sandbox=vm.createContext({formatAgentTimestamp:()=> 'hora local'});

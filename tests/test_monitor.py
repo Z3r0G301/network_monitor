@@ -122,6 +122,7 @@ class HostStoreTests(unittest.TestCase):
             self.assertEqual(response.status, 200)
             self.assertIn("SOC Host Monitor", html)
             self.assertIn('href="/styles.css"', html)
+            self.assertLess(html.index('src="/agent-context.js"'), html.index('src="/overview.js"'))
             self.assertIn('src="/overview.js"', html)
             self.assertIn('href="/settings"', html)
             self.assertIn('href="/agents"', html)
