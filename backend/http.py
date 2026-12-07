@@ -468,7 +468,7 @@ def serve(store, monitor, host, port, static_dir, config=None, admin=None, auth=
         # SSE or browser authentication endpoints mounted on it.
         if admin is not None:
             from .agent_http import AgentHTTPServer, make_agent_handler
-            agent_server = AgentHTTPServer((agent_bind, agent_port), make_agent_handler(admin), context)
+            agent_server = AgentHTTPServer((agent_bind, agent_port), make_agent_handler(admin, store), context)
     except BaseException:
         server.server_close()
         raise

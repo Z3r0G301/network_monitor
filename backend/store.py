@@ -4,11 +4,15 @@ import re
 import sqlite3
 import threading
 import time
+import hashlib
+import ipaddress
+import json
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
 from .probes import normalize_mac
+from .scopes import ScopeSpec
 
 
 def utc_iso(epoch):
@@ -231,7 +235,7 @@ class HostStore:
             scope_id TEXT PRIMARY KEY, slug TEXT NOT NULL, name TEXT NOT NULL,
             cidr TEXT NOT NULL, mode TEXT NOT NULL, collector_id TEXT NOT NULL,
             interface TEXT, enabled INTEGER NOT NULL, revision INTEGER NOT NULL,
-            profile_json TEXT NOT NULL, applied_at REAL NOT NULL
+            profile_json TEXT NOT NULL, methods_json TEXT NOT NULL DEFAULT '[]', applied_at REAL NOT NULL
         );
         CREATE TABLE IF NOT EXISTS scoped_hosts (
             host_id TEXT PRIMARY KEY, scope_id TEXT NOT NULL REFERENCES scope_scopes(scope_id),
@@ -264,20 +268,32 @@ class HostStore:
         );
         CREATE INDEX IF NOT EXISTS scoped_events_scope_time
             ON scoped_events(scope_id, timestamp DESC, id DESC);
+        CREATE TABLE IF NOT EXISTS agent_observation_state (
+            agent_id TEXT NOT NULL, boot_id TEXT NOT NULL, last_sequence INTEGER NOT NULL,
+            PRIMARY KEY(agent_id,boot_id)
+        );
+        CREATE TABLE IF NOT EXISTS agent_observation_receipts (
+            agent_id TEXT NOT NULL, boot_id TEXT NOT NULL, sequence INTEGER NOT NULL,
+            payload_digest TEXT NOT NULL, outcome TEXT NOT NULL, details TEXT,
+            PRIMARY KEY(agent_id,boot_id,sequence)
+        );
         """)
+        scope_columns = {row[1] for row in self.db.execute("PRAGMA table_info(scope_scopes)")}
+        if "methods_json" not in scope_columns:
+            self.db.execute("ALTER TABLE scope_scopes ADD COLUMN methods_json TEXT NOT NULL DEFAULT '[]'")
 
     def _upsert_scope(self, scope, revision, now):
         import json
         self.db.execute("""
-            INSERT INTO scope_scopes(scope_id,slug,name,cidr,mode,collector_id,interface,enabled,revision,profile_json,applied_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?)
+            INSERT INTO scope_scopes(scope_id,slug,name,cidr,mode,collector_id,interface,enabled,revision,profile_json,methods_json,applied_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(scope_id) DO UPDATE SET slug=excluded.slug,name=excluded.name,
                 cidr=excluded.cidr,mode=excluded.mode,collector_id=excluded.collector_id,
                 interface=excluded.interface,enabled=excluded.enabled,revision=excluded.revision,
-                profile_json=excluded.profile_json,applied_at=excluded.applied_at
+                profile_json=excluded.profile_json,methods_json=excluded.methods_json,applied_at=excluded.applied_at
         """, (scope.id, scope.slug, scope.name, str(scope.network), scope.mode,
               scope.collector_id, scope.interface, int(scope.enabled), revision,
-              json.dumps(scope.profile.public_dict(), sort_keys=True), now))
+              json.dumps(scope.profile.public_dict(), sort_keys=True), json.dumps(scope.methods), now))
         if not scope.enabled:
             self.db.execute("UPDATE scoped_hosts SET monitoring_state='PAUSED' WHERE scope_id=?", (scope.id,))
         else:
@@ -411,7 +427,7 @@ class HostStore:
             VALUES (?,?,?,?,?,?,?,?)
         """, (host_id, scope_id, ip, old, new, now, latency, details))
 
-    def record_observation(self, scope, ip, method, is_up, *, mac=None, target=None, latency_ms=None, now=None):
+    def record_observation(self, scope, ip, method, is_up, *, mac=None, target=None, latency_ms=None, now=None, _commit=True):
         """Records one scoped observation without treating IP or MAC as global."""
         now = time.time() if now is None else float(now)
         mac = normalize_mac(mac) if scope.mode == "l2" and method == "arp" else None
@@ -502,10 +518,93 @@ class HostStore:
                     latency_ms=? WHERE host_id=?
             """, (status, "ACTIVE" if scope_row["enabled"] else "PAUSED", now, is_up, now,
                   activity, latency_ms if is_up else row["latency_ms"], host_id))
-            self.db.commit()
+            if _commit:
+                self.db.commit()
             result = self._scoped_host_dict(self._scoped_host_row(host_id))
             result["changed"] = method_changed or host_changed
             return result
+
+    def ingest_agent_observations(self, agent_id, boot_id, observations, expected_revision, now=None):
+        """Atomically apply an ordered batch and persist idempotency receipts."""
+        if (not isinstance(agent_id, str) or not agent_id or not isinstance(boot_id, str)
+                or not re.fullmatch(r"[A-Za-z0-9_-]{8,80}", boot_id)
+                or not isinstance(observations, list) or not 1 <= len(observations) <= 100):
+            raise ValueError("invalid observation batch")
+        now = time.time() if now is None else float(now)
+        results = []
+        with self.lock:
+            self._ensure_scoped_schema()
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                row = self.db.execute("SELECT last_sequence FROM agent_observation_state WHERE agent_id=? AND boot_id=?", (agent_id, boot_id)).fetchone()
+                expected = (row["last_sequence"] + 1) if row else 1
+                for observation in observations:
+                    if not isinstance(observation, dict):
+                        raise ValueError("observation must be an object")
+                    sequence = observation.get("sequence")
+                    if isinstance(sequence, bool) or not isinstance(sequence, int) or sequence < 1:
+                        raise ValueError("invalid observation sequence")
+                    canonical = json.dumps(observation, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+                    digest = hashlib.sha256(canonical.encode("ascii")).hexdigest()
+                    receipt = self.db.execute("SELECT payload_digest,outcome,details FROM agent_observation_receipts WHERE agent_id=? AND boot_id=? AND sequence=?", (agent_id, boot_id, sequence)).fetchone()
+                    if receipt:
+                        results.append({"sequence": sequence, "status": "duplicate" if receipt["payload_digest"] == digest else "conflict"})
+                        continue
+                    if sequence != expected:
+                        self.db.commit()
+                        return {"results": results + [{"sequence": sequence, "status": "gap"}], "expected_sequence": expected}
+                    outcome, details = "rejected", "invalid observation"
+                    applied_scope = None
+                    try:
+                        scope_id = observation.get("scope_id")
+                        scope_row = self.db.execute("SELECT * FROM scope_scopes WHERE scope_id=? AND collector_id=? AND enabled=1", (scope_id, agent_id)).fetchone()
+                        revision = observation.get("revision")
+                        ip = str(ipaddress.ip_address(observation.get("ip", "")))
+                        method = observation.get("method")
+                        target = str(observation.get("target", ""))
+                        is_up = observation.get("is_up")
+                        latency = observation.get("latency_ms")
+                        observed_at = observation.get("observed_at")
+                        if scope_row is None or isinstance(revision, bool) or not isinstance(revision, int) or revision != expected_revision:
+                            raise ValueError("scope or revision rejected")
+                        scope = ScopeSpec.from_mapping({"id": scope_row["scope_id"], "slug": scope_row["slug"], "name": scope_row["name"],
+                            "cidr": scope_row["cidr"], "mode": scope_row["mode"], "collector_id": scope_row["collector_id"],
+                            "interface": scope_row["interface"], "methods": json.loads(scope_row["methods_json"]),
+                            "enabled": bool(scope_row["enabled"]), "probe_profile": json.loads(scope_row["profile_json"])})
+                        if ipaddress.ip_address(ip) not in scope.network or method not in scope.methods:
+                            raise ValueError("target or method rejected")
+                        if method == "tcp":
+                            if not target.isdigit() or int(target) not in scope.profile.tcp_ports:
+                                raise ValueError("TCP target rejected")
+                        elif target != ip:
+                            raise ValueError("probe target rejected")
+                        if method == "arp" and scope_row["mode"] != "l2":
+                            raise ValueError("ARP rejected")
+                        if not isinstance(is_up, bool) or (latency is not None and (isinstance(latency, bool) or not isinstance(latency, (int, float)) or not 0 <= latency <= 60000)):
+                            raise ValueError("probe result rejected")
+                        if isinstance(observed_at, bool) or not isinstance(observed_at, (int, float)) or abs(float(observed_at) - now) > 86400:
+                            raise ValueError("observation time rejected")
+                        if method == "arp" and is_up:
+                            from .probes import normalize_mac
+                            mac = normalize_mac(observation.get("mac"))
+                            if not mac:
+                                raise ValueError("ARP MAC rejected")
+                        else:
+                            mac = None
+                        result = self.record_observation(scope, ip, method, is_up, mac=mac, target=target,
+                            latency_ms=latency, now=float(observed_at), _commit=False)
+                        outcome, details = "applied", None
+                    except (ValueError, TypeError, KeyError, json.JSONDecodeError):
+                        pass
+                    self.db.execute("INSERT INTO agent_observation_receipts(agent_id,boot_id,sequence,payload_digest,outcome,details) VALUES (?,?,?,?,?,?)", (agent_id, boot_id, sequence, digest, outcome, details))
+                    self.db.execute("INSERT INTO agent_observation_state(agent_id,boot_id,last_sequence) VALUES (?,?,?) ON CONFLICT(agent_id,boot_id) DO UPDATE SET last_sequence=excluded.last_sequence", (agent_id, boot_id, sequence))
+                    expected = sequence + 1
+                    results.append({"sequence": sequence, "status": outcome})
+                self.db.commit()
+                return {"results": results, "expected_sequence": expected}
+            except BaseException:
+                self.db.rollback()
+                raise
 
     def set_scoped_description(self, host_id, description, now=None):
         """Updates metadata by stable host identifier, never by IP."""

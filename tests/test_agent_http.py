@@ -13,6 +13,15 @@ from backend.admin import AdminStore
 from backend.agent_protocol import credential_digest, generate_agent_credential
 from backend.agent_http import AgentHTTPServer, make_agent_handler
 from backend.http import create_tls_context
+from backend.store import HostStore
+from backend.config import RuntimeConfig
+from backend.scopes import ScopeSpec
+from uuid import uuid4
+
+
+PROFILE = {"interval_seconds": 5, "timeout_seconds": 1, "retry_delays_seconds": [1, 2],
+           "max_in_flight": 4, "discovery_rate_per_second": 10,
+           "max_candidates": 16, "tcp_ports": [80, 443]}
 
 
 class AgentHTTPTests(unittest.TestCase):
@@ -34,12 +43,13 @@ class AgentHTTPTests(unittest.TestCase):
     def setUp(self):
         self.case = tempfile.TemporaryDirectory()
         self.admin = AdminStore(Path(self.case.name) / "admin.sqlite3")
+        self.store = HostStore(Path(self.case.name) / "hosts.sqlite3")
         certificate = ssl.PEM_cert_to_DER_cert(self.cert.read_text())
         self.fingerprint = hashlib.sha256(certificate).hexdigest()
         self.invite = self.admin.create_invitation("operator", self.fingerprint)
         self.credential = generate_agent_credential()
         self.server = AgentHTTPServer(
-            ("127.0.0.1", 0), make_agent_handler(self.admin),
+            ("127.0.0.1", 0), make_agent_handler(self.admin, self.store),
             create_tls_context(self.cert, self.key),
         )
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -50,6 +60,7 @@ class AgentHTTPTests(unittest.TestCase):
         self.server.server_close()
         self.thread.join(2)
         self.admin.close()
+        self.store.close()
         self.case.cleanup()
 
     def request(self, method, path, body=None, credential=None):
@@ -118,6 +129,32 @@ class AgentHTTPTests(unittest.TestCase):
         }, self.credential)
         self.assertEqual(status, 401)
         self.assertEqual(self.admin.get_agent_status(enrolled["agent_id"])["last_seen"], before)
+
+    def test_observation_endpoint_authenticates_and_deduplicates_after_lost_ack(self):
+        enrolled = self.enroll()
+        agent_id = enrolled["agent_id"]
+        scope = ScopeSpec.from_mapping({"id": str(uuid4()), "slug": "remote", "name": "Remote LAN",
+            "cidr": "198.51.100.0/29", "mode": "l3", "collector_id": agent_id,
+            "interface": "eth0", "methods": ["icmp"], "enabled": True, "probe_profile": PROFILE})
+        self.admin.request_runtime_config("operator", RuntimeConfig(1, (scope,), 48, 900))
+        agent_config = self.admin.get_agent_runtime_config(agent_id)
+        self.store.apply_scopes((scope,), agent_config["revision"])
+        body = {"boot_id": "boot-12345678", "revision": agent_config["revision"], "observations": [
+            {"sequence": 1, "scope_id": scope.id, "revision": agent_config["revision"],
+             "ip": "198.51.100.2", "method": "icmp", "target": "198.51.100.2",
+             "is_up": True, "latency_ms": 2.4, "observed_at": 1_800_000_000},
+        ]}
+        # Use the same observation timestamp as the bounded server test clock.
+        body["observations"][0]["observed_at"] = __import__("time").time()
+
+        status, first = self.request("POST", "/api/agent/v1/observations", body, self.credential)
+        repeated_status, repeated = self.request("POST", "/api/agent/v1/observations", body, self.credential)
+
+        self.assertEqual(status, 200)
+        self.assertEqual(first["results"][0]["status"], "applied")
+        self.assertEqual(repeated_status, 200)
+        self.assertEqual(repeated["results"][0]["status"], "duplicate")
+        self.assertEqual(len(self.store.events(scope.id)), 1)
 
     def enroll(self):
         status, payload = self.request("POST", "/api/agent/v1/enroll", {

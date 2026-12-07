@@ -63,9 +63,9 @@
 
 **Interfaces:** `HostStore.ingest_agent_observations(agent_id, boot_id, observations, now=None) -> dict` records a bounded batch in one SQLite transaction with checks/events/host updates/receipts. A durable unique inbox key and payload digest distinguish duplicate, conflict and permanent rejection. Machine API derives agent from credential; validates owner, enabled scope, per-agent revision, CIDR/method/port/body size and ordered sequences. Invalid rows are permanently receipted so following rows advance; gaps do not advance.
 
-- [ ] Add failing tests for valid UP/DOWN observations, duplicate delivery, invalid ownership/revision, disabled scope, malformed records and request limits.
-- [ ] Simulate lost ACK after commit, identical retry (one event), conflicting retry, and a permanent rejection followed by the next sequence.
-- [ ] Implement transactional deduplication + central store updates; commit after focused tests.
+- [x] Add failing tests for valid UP/DOWN observations, duplicate delivery, invalid ownership/revision, disabled scope, malformed records and request limits.
+- [x] Simulate lost ACK after commit, identical retry (one event), conflicting retry, and a permanent rejection followed by the next sequence.
+- [x] Implement transactional deduplication + central store updates; commit after focused tests.
 
 ### Task 4: Standalone agent mode, pinned client and durable outbox
 

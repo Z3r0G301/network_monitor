@@ -12,13 +12,14 @@ PROTOCOL_VERSION = 1
 CONTROL_LEASE_SECONDS = 15
 MAX_ENROLL_BODY = 4096
 MAX_CONTROL_BODY = 65536
+MAX_OBSERVATION_BODY = 262144
 
 
 class AgentHTTPServer(TLSHTTPServer):
     """HTTPS listener whose handler contains no browser or inventory routes."""
 
 
-def make_agent_handler(admin):
+def make_agent_handler(admin, store=None):
     """Build a machine-only handler bound to the administrative catalog."""
     class AgentHandler(BaseHTTPRequestHandler):
         def _json(self, status, payload):
@@ -111,6 +112,29 @@ def make_agent_handler(admin):
                     })
                 except (ValueError, TypeError, json.JSONDecodeError):
                     self._json(400, {"error": "invalid agent control request"})
+                return
+
+            if self.path == "/api/agent/v1/observations":
+                agent = self._bearer_agent()
+                if not agent:
+                    self._json(401, {"error": "agent authentication required"})
+                    return
+                if store is None:
+                    self._json(503, {"error": "observation store unavailable"})
+                    return
+                try:
+                    payload = self._request_json(MAX_OBSERVATION_BODY)
+                    revision = payload.get("revision")
+                    desired = admin.get_agent_runtime_config(agent["agent_id"])
+                    if (not desired or isinstance(revision, bool) or not isinstance(revision, int)
+                            or revision != desired["revision"]):
+                        self._json(409, {"error": "agent configuration revision changed"})
+                        return
+                    result = store.ingest_agent_observations(agent["agent_id"], payload.get("boot_id"),
+                        payload.get("observations"), desired["revision"])
+                    self._json(200, result)
+                except (ValueError, TypeError, json.JSONDecodeError):
+                    self._json(400, {"error": "invalid observation batch"})
                 return
 
             self._json(404, {"error": "not found"})
