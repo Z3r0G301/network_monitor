@@ -47,12 +47,11 @@
 
 ### Task 2: Per-agent configuration validation and control plane
 
-**Files:** `backend/config.py`, `backend/runtime.py`, `backend/service.py`, `backend/scheduler.py`, `backend/app.py`, `backend/agent_http.py`, `tests/test_scopes.py`, `tests/test_runtime.py`, `tests/test_auth_http.py`, `tests/test_tls.py`.
+**Files:** `backend/admin.py`, `backend/config.py`, `backend/runtime.py`, `backend/service.py`, `backend/scheduler.py`, `backend/app.py`, new `backend/agent_http.py`, `backend/http.py`, `tests/test_admin.py`, `tests/test_scopes.py`, `tests/test_runtime.py`, `tests/test_auth_http.py`, `tests/test_tls.py`.
 
 **Interfaces:** Central admin revisions remain compatible; `agent_config_revisions` tracks each agent's desired/applied revision. `RuntimeConfig` allows zero or multiple agents and exposes `scopes_for(collector_id)`. `HostStore.apply_scopes(scopes, revision)` never transfers an existing scope owner and reconciles an empty list. `MonitorService(agent_id='local', lease=None)` dispatches only its collector. A dedicated TLS listener (8443 default) exposes only enrollment/control/heartbeat APIs. Control renews a 15-second monotonic lease.
 
 - [ ] Add tests for per-agent revisions, scoped runtime filtering, local scheduler exclusion of remote scopes, base-revision conflict, last-scope removal preserving other owners, immutable ownership and heartbeat freshness.
-- [ ] Add lease tests proving no probe runner is called after expiration/revocation.
 - [ ] Add a dedicated listener test proving inventory paths are unavailable while agent v1 paths work.
 - [ ] Add startup tests proving unreadable/unknown applied config exits before bootstrap or scheduler construction.
 - [ ] Observe failures, then implement allowlisted machine endpoints and collector filtering.

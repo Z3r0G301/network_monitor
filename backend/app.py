@@ -25,6 +25,8 @@ def main():
     parser = argparse.ArgumentParser(description="Local ICMP/ARP/TCP host monitor")
     parser.add_argument("--bind", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8088)
+    parser.add_argument("--agent-bind", default="0.0.0.0", help="interfaz HTTPS dedicada al protocolo de agentes")
+    parser.add_argument("--agent-port", type=int, default=8443, help="puerto HTTPS dedicado a agentes remotos")
     parser.add_argument("--db", type=Path, default=DEFAULT_DB)
     parser.add_argument("--network", default="192.0.2.0/24")
     parser.add_argument("--interval", type=int, default=5)
@@ -44,6 +46,8 @@ def main():
     parser.add_argument("--tls-key", type=Path, default=DEFAULT_TLS_KEY)
     parser.add_argument("--public-origin", help="Origen HTTPS del navegador, obligatorio con bind comodín")
     args = parser.parse_args()
+    if not 0 <= args.agent_port <= 65535 or (args.agent_port and args.agent_port == args.port):
+        parser.error("--agent-port debe ser un puerto válido y distinto de --port")
     # Validate transport before stores can create/migrate/commit any database.
     tls_context = create_tls_context(args.tls_cert, args.tls_key)
     if not args.public_origin and args.bind in ("0.0.0.0", "::"):
@@ -76,7 +80,7 @@ def main():
         coordinator.apply(runtime.revision, runtime)
     monitor = MonitorService(store, config)
     monitor.apply_runtime(runtime)
-    serve(store, monitor, args.bind, args.port, ROOT / "static", config=runtime, admin=admin, auth=auth, coordinator=coordinator, tls_context=tls_context)
+    serve(store, monitor, args.bind, args.port, ROOT / "static", config=runtime, admin=admin, auth=auth, coordinator=coordinator, tls_context=tls_context, agent_bind=args.agent_bind, agent_port=args.agent_port)
 
 
 if __name__ == "__main__":

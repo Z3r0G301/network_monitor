@@ -83,7 +83,12 @@ class ScopeValidationTests(unittest.TestCase):
         self.assertEqual(snapshot["scopes"][0]["cidr"], "198.51.100.0/30")
         self.assertNotIn("secret", repr(snapshot).lower())
 
-    def test_runtime_rejects_collectors_not_supported_by_the_local_server(self):
-        remote = ScopeSpec.from_mapping(scope(collector_id="agent-west"))
-        with self.assertRaises(ValueError):
-            RuntimeConfig(revision=7, scopes=(remote,), global_workers=12, retention_seconds=900)
+    def test_runtime_can_be_idle_and_filters_scopes_by_collector(self):
+        local = ScopeSpec.from_mapping(scope())
+        remote = ScopeSpec.from_mapping(scope(id=str(uuid4()), slug="remote", collector_id="agent-west"))
+        runtime = RuntimeConfig(revision=7, scopes=(local, remote), global_workers=12, retention_seconds=900)
+        self.assertEqual([item.id for item in runtime.scopes_for("local")], [local.id])
+        self.assertEqual([item.id for item in runtime.scopes_for("agent-west")], [remote.id])
+        self.assertEqual(runtime.scopes_for("unknown"), ())
+        idle = RuntimeConfig(revision=8, scopes=(), global_workers=12, retention_seconds=900)
+        self.assertEqual(idle.scopes_for("local"), ())

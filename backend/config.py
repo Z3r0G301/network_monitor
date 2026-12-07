@@ -17,12 +17,19 @@ class RuntimeConfig:
             raise ValueError("retention_seconds must be positive")
         self.revision = revision
         self.scopes = validate_scope_set(scopes)
-        if not self.scopes:
-            raise ValueError("at least one scope is required")
-        if any(scope.collector_id != "local" for scope in self.scopes):
-            raise ValueError("this server supports only the local collector")
         self.global_workers = global_workers
         self.retention_seconds = retention_seconds
+
+    def scopes_for(self, collector_id):
+        """Return only scopes explicitly assigned to one collector identity."""
+        if not isinstance(collector_id, str) or not collector_id:
+            return ()
+        return tuple(scope for scope in self.scopes if scope.collector_id == collector_id)
+
+    def for_agent(self, collector_id):
+        """Build an executable snapshot with no other collector's scopes."""
+        return RuntimeConfig(self.revision, self.scopes_for(collector_id),
+                             self.global_workers, self.retention_seconds)
 
     def public_snapshot(self):
         """Returns the effective revision without operational secrets."""

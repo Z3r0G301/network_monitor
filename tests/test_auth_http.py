@@ -171,6 +171,27 @@ class AuthHTTPTests(unittest.TestCase):
         self.assertEqual(detail["scopes"][0]["id"], self.scope.id)
         self.assertEqual(self.request("GET", "/api/agents/missing")[0], 404)
 
+    def test_remote_agent_summary_uses_real_server_received_heartbeat_and_revisions(self):
+        from backend.agent_protocol import credential_digest, generate_agent_credential
+        invite = self.admin.create_invitation("operator", "a" * 64)
+        credential = generate_agent_credential()
+        enrolled = self.admin.consume_invitation(
+            invite["token"], "i" * 22, credential_digest(credential), "remote-west",
+        )
+        self.assertTrue(self.admin.record_agent_control(
+            enrolled["agent_id"], 1, 1, ["icmp"], "IDLE",
+        ))
+
+        status, _, body = self.request("GET", "/api/agents")
+
+        self.assertEqual(status, 200)
+        remote = next(row for row in json.loads(body)["agents"] if row["agent_id"] == enrolled["agent_id"])
+        self.assertEqual(remote["health"], "HEALTHY")
+        self.assertEqual(remote["scan_status"], "IDLE")
+        self.assertEqual(remote["reported_revision"], 1)
+        self.assertIsNotNone(remote["last_seen"])
+        self.assertEqual(remote["scope_count"], 0)
+
     def test_agent_state_rejects_scope_owned_by_another_agent(self):
         foreign = ScopeSpec.from_mapping({**self.scope.public_dict(), "id":str(uuid4()), "collector_id":"remote-1"})
         self.coordinator.config.return_value = SimpleNamespace(revision=2, scopes=(self.scope, foreign), public_snapshot=self.runtime.public_snapshot)
@@ -351,15 +372,15 @@ class AuthHTTPTests(unittest.TestCase):
         self.assertTrue(json.loads(body)["applied"])
         self.coordinator.apply.assert_called_once()
 
-    def test_scope_configuration_rejects_unenrolled_collector_before_persisting_or_applying(self):
+    def test_scope_configuration_rejects_unknown_collector_before_persisting_or_applying(self):
         cookie,csrf,_=self.login()
-        remote_scope={**self.scope.public_dict(),"collector_id":"remote-1"}
+        remote_scope={**self.scope.public_dict(),"collector_id":"unknown-agent"}
         before=self.admin.snapshot()["desired_revision"]
         status,_,body=self.request("PUT","/api/config/scopes",{
             "scopes":[remote_scope],"global_workers":48,"retention_seconds":900,
         },{"Content-Type":"application/json","Cookie":cookie,"Origin":self.origin,"X-CSRF-Token":csrf})
         self.assertEqual(status,400)
-        self.assertIn(b"only the local collector",body)
+        self.assertIn(b"unknown collector",body)
         self.assertEqual(self.admin.snapshot()["desired_revision"],before)
         self.coordinator.apply.assert_not_called()
 

@@ -112,6 +112,35 @@ class ScopedStoreTests(unittest.TestCase):
         self.assertEqual(active[0]["host_id"], host["host_id"])
         self.assertEqual(active[0]["monitoring_state"], "PAUSED")
 
+    def test_apply_empty_scope_set_pauses_every_scope(self):
+        self.store.record_observation(self.l2, "192.0.2.3", "icmp", True, now=100)
+        self.store.apply_scopes((), revision=3)
+        self.assertEqual(self.store.active_hosts(self.l2.id)[0]["monitoring_state"], "PAUSED")
+        self.assertEqual(self.store.active_hosts(self.l3.id), [])
+
+    def test_removing_last_scope_of_one_agent_preserves_other_agent_and_history(self):
+        agent_a = scoped("l3", "203.0.113.0/28", "agent-a", collector_id="agent-a")
+        agent_b = scoped("l3", "198.18.0.0/28", "agent-b", collector_id="agent-b")
+        self.store.apply_scopes((self.l2, self.l3, agent_a, agent_b), revision=3)
+        host_a = self.store.record_observation(agent_a, "203.0.113.2", "icmp", True, now=100)
+        host_b = self.store.record_observation(agent_b, "198.18.0.2", "icmp", True, now=101)
+
+        self.store.apply_scopes((self.l2, self.l3, agent_b), revision=4)
+
+        self.assertEqual(self.store.active_hosts(agent_a.id)[0]["monitoring_state"], "PAUSED")
+        self.assertEqual(self.store.active_hosts(agent_b.id)[0]["host_id"], host_b["host_id"])
+        self.assertEqual(self.store.active_hosts(agent_b.id)[0]["monitoring_state"], "ACTIVE")
+        self.assertEqual(self.store.scoped_activity(agent_id="agent-a")[0]["host_id"], host_a["host_id"])
+
+    def test_scope_id_cannot_be_reassigned_to_another_agent(self):
+        host = self.store.record_observation(self.l2, "192.0.2.8", "icmp", True, now=100)
+        reassigned = scoped("l2", "192.0.2.0/28", "l2-new-owner", id=self.l2.id,
+                            collector_id="agent-a")
+        with self.assertRaises(ValueError):
+            self.store.apply_scopes((reassigned, self.l3), revision=3)
+        self.assertEqual(self.store.active_hosts(self.l2.id)[0]["host_id"], host["host_id"])
+        self.assertEqual(self.store.scoped_activity(scope_id=self.l2.id)[0]["agent_id"], "local")
+
     def test_disabled_revision_pauses_hosts_and_discards_old_job_results(self):
         admin = AdminStore(Path(self.tmp.name) / "admin.sqlite3")
         current = RuntimeConfig(2, (self.l2, self.l3), 8, 900)
@@ -151,9 +180,10 @@ class ScopedStoreTests(unittest.TestCase):
         self.assertEqual(self.store.active_hosts(self.l3.id)[0]["monitoring_state"], "ACTIVE")
         admin.close()
 
-    def test_runtime_rejects_empty_scope_sets(self):
-        with self.assertRaises(ValueError):
-            RuntimeConfig(3, (), 8, 900)
+    def test_runtime_accepts_empty_scope_sets_as_a_safe_idle_state(self):
+        runtime = RuntimeConfig(3, (), 8, 900)
+        self.assertEqual(runtime.scopes, ())
+        self.assertEqual(runtime.scopes_for("local"), ())
 
     def test_l3_route_must_use_scope_collector_interface(self):
         service = MonitorService(self.store, MonitorConfig())
@@ -257,6 +287,24 @@ class ScopedStoreTests(unittest.TestCase):
         self.assertEqual(jobs[0].scope_id, self.l3.id)
         self.assertEqual(calls[0][0:2], (self.l3.id, self.l3.id))
         self.assertIs(calls[0][2], coordinator)
+        service.stop(); admin.close()
+
+    def test_server_dispatch_never_schedules_remote_collector_scopes(self):
+        admin = AdminStore(Path(self.tmp.name) / "agent-filter-admin.sqlite3")
+        remote = scoped("l3", "203.0.113.0/28", "remote", collector_id="agent-west")
+        runtime = RuntimeConfig(2, (self.l3, remote), 8, 900)
+        coordinator = RuntimeCoordinator(self.store, admin, runtime)
+        service = MonitorService(self.store, MonitorConfig(workers=8), agent_id="local")
+        service.apply_runtime(runtime)
+        captured = []
+        service.execute_scoped = lambda job, scope, accepted: captured.append(job)
+
+        jobs = service.dispatch_runtime(coordinator, now=0)
+        __import__("time").sleep(0.02)
+
+        self.assertTrue(jobs)
+        self.assertEqual({job.collector_id for job in jobs}, {"local"})
+        self.assertEqual({job.scope_id for job in captured}, {self.l3.id})
         service.stop(); admin.close()
 
     def test_reassigned_address_rejects_a_stale_scoped_job(self):

@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 
 from backend import http
 from backend import app
+from backend.admin import AdminStore
 
 
 class TLSBehaviorTests(unittest.TestCase):
@@ -204,5 +205,66 @@ class TLSBehaviorTests(unittest.TestCase):
                 stalled.close()
                 server.shutdown()
                 thread.join(3)
+            self.assertFalse(thread.is_alive())
+            self.assertFalse(errors, errors)
+
+    def test_serve_starts_separate_agent_tls_listener_with_machine_routes_only(self):
+        class Store:
+            network = "192.0.2.0/24"
+            def close(self): pass
+        holder = {}
+        errors = []
+        ready = threading.Event()
+        monitor = Mock()
+        admin = AdminStore(Path(self.tmp.name) / "listener-admin.sqlite3")
+        original_ui = http.TLSHTTPServer
+        from backend import agent_http
+        original_agent = agent_http.AgentHTTPServer
+
+        def capture_ui(*args, **kwargs):
+            server = original_ui(*args, **kwargs)
+            holder["ui"] = server
+            return server
+
+        def capture_agent(*args, **kwargs):
+            server = original_agent(*args, **kwargs)
+            holder["agent"] = server
+            ready.set()
+            return server
+
+        def run():
+            try:
+                http.serve(Store(), monitor, "127.0.0.1", 0,
+                           Path(__file__).parents[1] / "static", admin=admin,
+                           tls_cert=self.cert, tls_key=self.key,
+                           agent_bind="127.0.0.1", agent_port=0)
+            except BaseException as exc:
+                errors.append(exc)
+                ready.set()
+
+        with patch.object(http, "TLSHTTPServer", side_effect=capture_ui), \
+             patch.object(agent_http, "AgentHTTPServer", side_effect=capture_agent):
+            thread = threading.Thread(target=run, daemon=True)
+            thread.start()
+            self.assertTrue(ready.wait(3))
+            self.assertFalse(errors, errors)
+            ui = holder["ui"]
+            agent = holder["agent"]
+            context = ssl.create_default_context(cafile=self.cert)
+            for server, path, expected in ((agent, "/api/state", 404),
+                                           (agent, "/api/agent/v1/control", 401),
+                                           (ui, "/api/config", 200)):
+                connection = HTTPSConnection("localhost", server.server_port, context=context, timeout=2)
+                try:
+                    connection.request("GET" if path != "/api/agent/v1/control" else "POST", path,
+                                       None if path != "/api/agent/v1/control" else b"{}",
+                                       {"Content-Type":"application/json"})
+                    response = connection.getresponse()
+                    self.assertEqual(response.status, expected, path)
+                    response.read()
+                finally:
+                    connection.close()
+            ui.shutdown()
+            thread.join(3)
             self.assertFalse(thread.is_alive())
             self.assertFalse(errors, errors)

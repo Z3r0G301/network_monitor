@@ -73,6 +73,28 @@ def make_handler(store, static_dir, config=None, admin=None, auth=None, monitor=
             self.end_headers()
             self.wfile.write(body)
 
+        def _agent_summary(self, agent, owned, runtime_config, local_status):
+            summary = dict(agent)
+            summary.update({
+                "scope_count": len(owned),
+                "enabled_scope_count": sum(bool(scope.enabled) for scope in owned),
+            })
+            if agent["kind"] == "local":
+                summary.update({
+                    "health": local_status.get("scan_status", "UNKNOWN"),
+                    "scan_status": local_status.get("scan_status", "UNKNOWN"),
+                    "applied_revision": getattr(runtime_config, "revision", None),
+                    "desired_revision": getattr(runtime_config, "revision", None),
+                })
+            else:
+                remote = admin.get_agent_status(agent["agent_id"])
+                if remote:
+                    summary.update(remote)
+                else:
+                    summary.update({"health": "NOT_CONNECTED", "scan_status": "UNKNOWN",
+                                    "desired_revision": None, "applied_revision": None})
+            return summary
+
         def do_GET(self):  # noqa: N802
             request = urllib.parse.urlsplit(self.path)
             path = request.path
@@ -104,14 +126,7 @@ def make_handler(store, static_dir, config=None, admin=None, auth=None, monitor=
                 registered_agents = admin.list_agents()
                 for agent in registered_agents:
                     owned = [scope for scope in scopes if scope.collector_id == agent["agent_id"]]
-                    summary = dict(agent)
-                    summary.update({
-                        "health": status_snapshot.get("scan_status", "UNKNOWN") if agent["kind"] == "local" else "NOT_CONNECTED",
-                        "scope_count": len(owned),
-                        "enabled_scope_count": sum(bool(scope.enabled) for scope in owned),
-                        "applied_revision": getattr(runtime_config, "revision", None) if agent["kind"] == "local" else None,
-                    })
-                    summaries.append(summary)
+                    summaries.append(self._agent_summary(agent, owned, runtime_config, status_snapshot))
                 self._json(200, {"agents": summaries})
                 return
             if path == "/api/overview":
@@ -123,14 +138,7 @@ def make_handler(store, static_dir, config=None, admin=None, auth=None, monitor=
                 registered_agents = admin.list_agents()
                 for agent in registered_agents:
                     owned = [scope for scope in scopes if scope.collector_id == agent["agent_id"]]
-                    summaries.append({
-                        "agent_id": agent["agent_id"], "display_name": agent["display_name"],
-                        "kind": agent["kind"],
-                        "health": status_snapshot.get("scan_status", "UNKNOWN") if agent["kind"] == "local" else "NOT_CONNECTED",
-                        "scope_count": len(owned),
-                        "enabled_scope_count": sum(bool(scope.enabled) for scope in owned),
-                        "applied_revision": getattr(runtime_config, "revision", None) if agent["kind"] == "local" else None,
-                    })
+                    summaries.append(self._agent_summary(agent, owned, runtime_config, status_snapshot))
                 activity = []
                 for agent in registered_agents:
                     activity.extend(store.scoped_activity(agent_id=agent["agent_id"], limit=50))
@@ -151,9 +159,7 @@ def make_handler(store, static_dir, config=None, admin=None, auth=None, monitor=
                 if len(parts) == 3:
                     status_snapshot = monitor.status_snapshot() if monitor else {}
                     self._json(200, {
-                        "agent": {**agent,
-                                  "health": status_snapshot.get("scan_status", "UNKNOWN") if agent["kind"] == "local" else "NOT_CONNECTED",
-                                  "applied_revision": getattr(runtime_config, "revision", None) if agent["kind"] == "local" else None},
+                        "agent": self._agent_summary(agent, owned, runtime_config, status_snapshot),
                         "scopes": [scope.public_dict() for scope in owned],
                     })
                     return
@@ -449,21 +455,39 @@ class TLSHTTPServer(ThreadingHTTPServer):
         super().process_request_thread(request, address)
 
 
-def serve(store, monitor, host, port, static_dir, config=None, admin=None, auth=None, coordinator=None, tls_cert=None, tls_key=None, tls_context=None):
+def serve(store, monitor, host, port, static_dir, config=None, admin=None, auth=None, coordinator=None, tls_cert=None, tls_key=None, tls_context=None, agent_bind="0.0.0.0", agent_port=8443):
     """Arranca solo HTTPS y polling, y los detiene ordenadamente al salir."""
     context = tls_context if tls_context is not None else create_tls_context(tls_cert, tls_key)
     if context.protocol != ssl.PROTOCOL_TLS_SERVER or context.minimum_version < ssl.TLSVersion.TLSv1_2:
         raise ValueError("se requiere contexto TLS de servidor con mínimo TLS 1.2")
     server = TLSHTTPServer((host, port), make_handler(store, Path(static_dir), config=config, admin=admin, auth=auth, monitor=monitor, coordinator=coordinator), context)
+    agent_server = None
+    agent_thread = None
+    try:
+        # Keep machine routes on a second listener. It has no UI, inventory,
+        # SSE or browser authentication endpoints mounted on it.
+        if admin is not None:
+            from .agent_http import AgentHTTPServer, make_agent_handler
+            agent_server = AgentHTTPServer((agent_bind, agent_port), make_agent_handler(admin), context)
+    except BaseException:
+        server.server_close()
+        raise
     target = (lambda: monitor.run_runtime_forever(coordinator)) if coordinator else monitor.run_forever
     thread = __import__("threading").Thread(target=target, daemon=True, name="icmp-poller")
     thread.start()
+    if agent_server is not None:
+        agent_thread = __import__("threading").Thread(target=agent_server.serve_forever, daemon=True, name="agent-control-https")
+        agent_thread.start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
         monitor.stop()
+        if agent_server is not None:
+            agent_server.shutdown()
+            agent_server.server_close()
+            agent_thread.join(timeout=3)
         server.server_close()
         store.close()
         if admin:

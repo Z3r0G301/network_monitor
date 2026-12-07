@@ -58,7 +58,7 @@ class AdminStore:
             # than partially modifying a database belonging to newer code.
             if self.db.execute("SELECT 1 FROM sqlite_master WHERE name='schema_meta' AND type='table'").fetchone():
                 row = self.db.execute("SELECT value FROM schema_meta WHERE key='schema_version'").fetchone()
-                if row and int(row[0]) not in (1, 2, 3, 4):
+                if row and int(row[0]) not in (1, 2, 3, 4, 5):
                     raise ValueError("versión administrativa no soportada")
             self.db.executescript("""
             CREATE TABLE IF NOT EXISTS schema_meta (
@@ -99,10 +99,10 @@ class AdminStore:
                 created_at REAL NOT NULL,
                 enabled INTEGER NOT NULL
             );
-            INSERT OR IGNORE INTO schema_meta(key, value) VALUES ('schema_version', '4');
+            INSERT OR IGNORE INTO schema_meta(key, value) VALUES ('schema_version', '5');
             """)
             version = int(self.db.execute("SELECT value FROM schema_meta WHERE key='schema_version'").fetchone()[0])
-            if version not in (1, 2, 3, 4):
+            if version not in (1, 2, 3, 4, 5):
                 raise ValueError("versión administrativa no soportada")
             self.db.execute("BEGIN IMMEDIATE")
             try:
@@ -130,7 +130,30 @@ class AdminStore:
                         revoked_at REAL
                     )
                 """)
-                self.db.execute("UPDATE schema_meta SET value='4' WHERE key='schema_version'")
+                self.db.execute("""
+                    CREATE TABLE IF NOT EXISTS agent_runtime_revisions (
+                        agent_id TEXT NOT NULL REFERENCES agents(agent_id),
+                        revision INTEGER NOT NULL,
+                        global_revision INTEGER,
+                        status TEXT NOT NULL,
+                        config_json TEXT NOT NULL,
+                        created_at REAL NOT NULL,
+                        applied_at REAL,
+                        error TEXT,
+                        PRIMARY KEY(agent_id,revision)
+                    )
+                """)
+                self.db.execute("""
+                    CREATE TABLE IF NOT EXISTS agent_status (
+                        agent_id TEXT PRIMARY KEY REFERENCES agents(agent_id),
+                        last_seen REAL,
+                        reported_revision INTEGER,
+                        protocol_version INTEGER,
+                        capabilities_json TEXT NOT NULL DEFAULT '[]',
+                        scan_status TEXT NOT NULL DEFAULT 'UNKNOWN'
+                    )
+                """)
+                self.db.execute("UPDATE schema_meta SET value='5' WHERE key='schema_version'")
                 self.db.execute(
                     "INSERT OR IGNORE INTO agents(agent_id,display_name,kind,created_at,enabled) VALUES ('local','Este servidor','local',?,1)",
                     (time.time(),),
@@ -140,6 +163,7 @@ class AdminStore:
                     config = json.dumps(initial_config, sort_keys=True, separators=(",", ":"))
                     self.db.execute("INSERT INTO config_revisions(revision,status,config_json,created_at,applied_at) VALUES (1,'applied',?,?,?)", (config, now, now))
                     self.db.execute("INSERT INTO audit_log(timestamp,actor,action,revision,details_json) VALUES (?,?,?,?,?)", (now, "system", "configuration_bootstrapped", 1, json.dumps({"source": "effective_runtime_config"})))
+                self._seed_agent_runtime_revisions(time.time())
                 self.db.commit()
             except BaseException:
                 self.db.rollback()
@@ -233,6 +257,7 @@ class AdminStore:
                                 (agent_id, display_name, now))
                 self.db.execute("INSERT INTO agent_credentials(agent_id,secret_hash,created_at) VALUES (?,?,?)",
                                 (agent_id, agent_secret_hash, now))
+                self._ensure_agent_runtime_config(agent_id, now)
                 self.db.execute("UPDATE agent_invitations SET consumed_at=?,idempotency_hash=?,credential_hash=?,agent_id=? WHERE invitation_id=?",
                                 (now, idempotency_hash, agent_secret_hash, agent_id, invite["invitation_id"]))
                 self.db.execute("INSERT INTO audit_log(timestamp,actor,action,revision,details_json) VALUES (?,?,?,?,?)",
@@ -297,6 +322,146 @@ class AdminStore:
                 "applied_at": applied["applied_at"] if applied else None,
             }
 
+    def _agent_config_payload(self, scopes, global_workers, retention_seconds):
+        return json.dumps({
+            "scopes": [scope.public_dict() if hasattr(scope, "public_dict") else scope for scope in scopes],
+            "global_workers": int(global_workers),
+            "retention_seconds": int(retention_seconds),
+        }, sort_keys=True, separators=(",", ":"))
+
+    def _latest_applied_snapshot(self):
+        row = self.db.execute("SELECT revision,config_json FROM config_revisions WHERE status='applied' ORDER BY revision DESC LIMIT 1").fetchone()
+        if not row:
+            return None, None
+        try:
+            value = json.loads(row["config_json"])
+            if not isinstance(value, dict) or not isinstance(value.get("scopes"), list):
+                return row["revision"], None
+            from .config import RuntimeConfig
+            runtime = RuntimeConfig.from_snapshot(value)
+            return row["revision"], runtime
+        except (ValueError, TypeError, json.JSONDecodeError):
+            return row["revision"], None
+
+    def _ensure_agent_runtime_config(self, agent_id, now=None):
+        """Create a fail-safe empty config row for a newly enrolled agent."""
+        now = time.time() if now is None else float(now)
+        if self.db.execute("SELECT 1 FROM agent_runtime_revisions WHERE agent_id=? LIMIT 1", (agent_id,)).fetchone():
+            return
+        global_revision, runtime = self._latest_applied_snapshot()
+        workers = runtime.global_workers if runtime else 48
+        retention = runtime.retention_seconds if runtime else 900
+        payload = self._agent_config_payload((), workers, retention)
+        self.db.execute("""
+            INSERT INTO agent_runtime_revisions(agent_id,revision,global_revision,status,config_json,created_at)
+            VALUES (?,1,?,'pending',?,?)
+        """, (agent_id, global_revision, payload, now))
+        self.db.execute("INSERT OR IGNORE INTO agent_status(agent_id) VALUES (?)", (agent_id,))
+
+    def _seed_agent_runtime_revisions(self, now):
+        """Seed per-agent revisions from a recognized applied runtime, if any."""
+        global_revision, runtime = self._latest_applied_snapshot()
+        rows = self.db.execute("SELECT agent_id,kind FROM agents").fetchall()
+        for agent in rows:
+            if self.db.execute("SELECT 1 FROM agent_runtime_revisions WHERE agent_id=? LIMIT 1", (agent["agent_id"],)).fetchone():
+                self.db.execute("INSERT OR IGNORE INTO agent_status(agent_id) VALUES (?)", (agent["agent_id"],))
+                continue
+            scopes = runtime.scopes_for(agent["agent_id"]) if runtime else ()
+            workers = runtime.global_workers if runtime else 48
+            retention = runtime.retention_seconds if runtime else 900
+            payload = self._agent_config_payload(scopes, workers, retention)
+            status = "applied" if runtime and agent["kind"] == "local" else "pending"
+            applied_at = now if status == "applied" else None
+            self.db.execute("""
+                INSERT INTO agent_runtime_revisions(agent_id,revision,global_revision,status,config_json,created_at,applied_at)
+                VALUES (?,1,?,?,?,?,?)
+            """, (agent["agent_id"], global_revision, status, payload, now, applied_at))
+            self.db.execute("INSERT OR IGNORE INTO agent_status(agent_id) VALUES (?)", (agent["agent_id"],))
+
+    def get_agent_runtime_config(self, agent_id):
+        """Return only the latest desired, allowlisted config for an agent."""
+        with self.lock:
+            row = self.db.execute("""
+                SELECT revision,global_revision,status,config_json,created_at,applied_at,error
+                FROM agent_runtime_revisions WHERE agent_id=? ORDER BY revision DESC LIMIT 1
+            """, (agent_id,)).fetchone()
+        if not row:
+            return None
+        try:
+            config = json.loads(row["config_json"])
+            if not isinstance(config, dict) or not isinstance(config.get("scopes"), list):
+                return None
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return None
+        return {"agent_id": agent_id, "revision": row["revision"], "global_revision": row["global_revision"],
+                "status": row["status"], "config": config, "created_at": row["created_at"],
+                "applied_at": row["applied_at"], "error": row["error"]}
+
+    def get_agent_status(self, agent_id, now=None):
+        """Return a bounded health/config summary using server receipt time."""
+        now = time.time() if now is None else float(now)
+        with self.lock:
+            agent = self.db.execute("SELECT agent_id,display_name,kind,enabled FROM agents WHERE agent_id=?", (agent_id,)).fetchone()
+            if not agent:
+                return None
+            status = self.db.execute("SELECT * FROM agent_status WHERE agent_id=?", (agent_id,)).fetchone()
+            desired = self.db.execute("SELECT MAX(revision) FROM agent_runtime_revisions WHERE agent_id=?", (agent_id,)).fetchone()[0]
+            applied = self.db.execute("SELECT MAX(revision) FROM agent_runtime_revisions WHERE agent_id=? AND status='applied'", (agent_id,)).fetchone()[0]
+        last_seen = status["last_seen"] if status else None
+        enabled = bool(agent["enabled"])
+        if not enabled:
+            health = "DISABLED"
+        elif last_seen is None:
+            health = "NOT_CONNECTED"
+        else:
+            health = "STALE" if now - last_seen > 15 else "HEALTHY"
+        try:
+            capabilities = json.loads(status["capabilities_json"] or "[]") if status else []
+        except (ValueError, TypeError):
+            capabilities = []
+        return {"agent_id": agent["agent_id"], "display_name": agent["display_name"],
+                "kind": agent["kind"], "enabled": enabled, "last_seen": last_seen,
+                "last_seen_iso": utc_iso(last_seen),
+                "reported_revision": status["reported_revision"] if status else None,
+                "desired_revision": desired, "applied_revision": applied, "health": health,
+                "protocol_version": status["protocol_version"] if status else None,
+                "capabilities": capabilities,
+                "scan_status": status["scan_status"] if status else "UNKNOWN"}
+
+    def record_agent_control(self, agent_id, reported_revision, protocol_version, capabilities, scan_status, now=None):
+        """Record a real authenticated control heartbeat; never trust remote time."""
+        if (not isinstance(reported_revision, int) or reported_revision < 1
+                or not isinstance(protocol_version, int) or protocol_version < 1
+                or not isinstance(capabilities, list) or len(capabilities) > 32
+                or any(not isinstance(item, str) or not re.fullmatch(r"[a-z0-9_-]{1,32}", item) for item in capabilities)
+                or scan_status not in {"HEALTHY", "SCANNING", "STARTING", "IDLE", "ERROR"}):
+            return False
+        now = time.time() if now is None else float(now)
+        with self.lock:
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                agent = self.db.execute("SELECT kind,enabled FROM agents WHERE agent_id=?", (agent_id,)).fetchone()
+                if not agent or agent["kind"] != "remote" or not agent["enabled"]:
+                    self.db.rollback()
+                    return False
+                self.db.execute("""
+                    INSERT INTO agent_status(agent_id,last_seen,reported_revision,protocol_version,capabilities_json,scan_status)
+                    VALUES (?,?,?,?,?,?) ON CONFLICT(agent_id) DO UPDATE SET
+                        last_seen=excluded.last_seen,reported_revision=excluded.reported_revision,
+                        protocol_version=excluded.protocol_version,capabilities_json=excluded.capabilities_json,
+                        scan_status=excluded.scan_status
+                """, (agent_id, now, reported_revision, protocol_version,
+                      json.dumps(sorted(set(capabilities)), separators=(",", ":")), scan_status))
+                desired = self.db.execute("SELECT MAX(revision) FROM agent_runtime_revisions WHERE agent_id=?", (agent_id,)).fetchone()[0]
+                if reported_revision == desired:
+                    self.db.execute("UPDATE agent_runtime_revisions SET status='applied',applied_at=?,error=NULL WHERE agent_id=? AND revision=?",
+                                    (now, agent_id, reported_revision))
+                self.db.commit()
+                return True
+            except BaseException:
+                self.db.rollback()
+                raise
+
     def list_agents(self):
         """Lista agentes con campos públicos y orden estable por identidad."""
         with self.lock:
@@ -332,15 +497,48 @@ class AdminStore:
         if not isinstance(config, RuntimeConfig) or not isinstance(actor, str) or not actor:
             raise ValueError("configuración runtime inválida")
         with self.lock:
-            revision = (self.db.execute("SELECT COALESCE(MAX(revision),0)+1 FROM config_revisions").fetchone()[0])
-            if config.revision != revision:
-                config = RuntimeConfig(revision, config.scopes, config.global_workers, config.retention_seconds)
-            payload = json.dumps(config.public_snapshot(), sort_keys=True, separators=(",", ":"))
-            now = time.time()
-            self.db.execute("INSERT INTO config_revisions(revision,status,config_json,created_at) VALUES (?,'pending',?,?)", (revision, payload, now))
-            self.db.execute("INSERT INTO audit_log(timestamp,actor,action,revision,details_json) VALUES (?,?,?,?,?)", (now, actor, "configuration_requested", revision, json.dumps({"source":"runtime"})))
-            self.db.commit()
-            return revision
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                known_agents = {row["agent_id"] for row in self.db.execute(
+                    "SELECT agent_id FROM agents WHERE enabled=1"
+                ).fetchall()}
+                unknown_collectors = sorted({
+                    scope.collector_id for scope in config.scopes
+                    if scope.collector_id not in known_agents
+                })
+                if unknown_collectors:
+                    raise ValueError("unknown collector: " + ", ".join(unknown_collectors))
+                revision = self.db.execute("SELECT COALESCE(MAX(revision),0)+1 FROM config_revisions").fetchone()[0]
+                if config.revision != revision:
+                    config = RuntimeConfig(revision, config.scopes, config.global_workers, config.retention_seconds)
+                payload = json.dumps(config.public_snapshot(), sort_keys=True, separators=(",", ":"))
+                now = time.time()
+                self.db.execute("INSERT INTO config_revisions(revision,status,config_json,created_at) VALUES (?,'pending',?,?)", (revision, payload, now))
+                agents = self.db.execute("SELECT agent_id FROM agents").fetchall()
+                for row in agents:
+                    agent_id = row["agent_id"]
+                    current_payload = self._agent_config_payload(config.scopes_for(agent_id), config.global_workers, config.retention_seconds)
+                    latest = self.db.execute("SELECT revision,config_json FROM agent_runtime_revisions WHERE agent_id=? ORDER BY revision DESC LIMIT 1", (agent_id,)).fetchone()
+                    if latest:
+                        try:
+                            unchanged = json.loads(latest["config_json"]) == json.loads(current_payload)
+                        except (ValueError, TypeError):
+                            unchanged = False
+                    else:
+                        unchanged = False
+                    if not unchanged:
+                        agent_revision = (latest["revision"] + 1) if latest else 1
+                        self.db.execute("""
+                            INSERT INTO agent_runtime_revisions(agent_id,revision,global_revision,status,config_json,created_at)
+                            VALUES (?,?,?,'pending',?,?)
+                        """, (agent_id, agent_revision, revision, current_payload, now))
+                        self.db.execute("INSERT OR IGNORE INTO agent_status(agent_id) VALUES (?)", (agent_id,))
+                self.db.execute("INSERT INTO audit_log(timestamp,actor,action,revision,details_json) VALUES (?,?,?,?,?)", (now, actor, "configuration_requested", revision, json.dumps({"source":"runtime"})))
+                self.db.commit()
+                return revision
+            except BaseException:
+                self.db.rollback()
+                raise
 
     def mark_config_applied(self, revision):
         """Marks a desired revision applied after RuntimeCoordinator swaps it."""
@@ -349,6 +547,7 @@ class AdminStore:
             updated = self.db.execute("UPDATE config_revisions SET status='applied',applied_at=?,error=NULL WHERE revision=? AND status='pending'", (now, revision))
             if updated.rowcount != 1:
                 raise ValueError("revisión pendiente no encontrada")
+            self.db.execute("UPDATE agent_runtime_revisions SET status='applied',applied_at=?,error=NULL WHERE agent_id='local' AND global_revision=? AND status='pending'", (now, revision))
             self.db.execute("INSERT INTO audit_log(timestamp,actor,action,revision,details_json) VALUES (?,?,?,?,?)", (now, "system", "configuration_applied", revision, "{}"))
             self.db.commit()
 
@@ -359,6 +558,7 @@ class AdminStore:
         with self.lock:
             now = time.time()
             self.db.execute("UPDATE config_revisions SET status='failed',error=? WHERE revision=? AND status='pending'", (code, revision))
+            self.db.execute("UPDATE agent_runtime_revisions SET status='failed',error=? WHERE agent_id='local' AND global_revision=? AND status='pending'", (code, revision))
             self.db.execute("INSERT INTO audit_log(timestamp,actor,action,revision,details_json) VALUES (?,?,?,?,?)", (now, "system", "configuration_failed", revision, json.dumps({"code":code})))
             self.db.commit()
 
@@ -414,7 +614,7 @@ class AdminStore:
                     LEFT JOIN desired d ON 1=1 LEFT JOIN applied a ON 1=1
                     LEFT JOIN last_event e ON 1=1
                 """).fetchone()
-            if int(row["schema_version"]) not in (1, 2, 3, 4) or row["desired_revision"] is None:
+            if int(row["schema_version"]) not in (1, 2, 3, 4, 5) or row["desired_revision"] is None:
                 return self.unavailable_snapshot()
             runtime = runtime_config.public_snapshot() if hasattr(runtime_config, "public_snapshot") else runtime_config
             try:

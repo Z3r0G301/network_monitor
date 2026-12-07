@@ -14,9 +14,11 @@ from .store import utc_iso
 class MonitorService:
     """Coordina las sondas sin conocer detalles de HTTP ni SQLite."""
 
-    def __init__(self, store, config):
+    def __init__(self, store, config, agent_id="local", lease=None):
         self.store = store
         self.config = config
+        self.agent_id = agent_id
+        self.lease = lease
         self._stop = threading.Event()
         self._status_lock = threading.RLock()
         self._cycle_id = 0
@@ -40,7 +42,7 @@ class MonitorService:
         with self._status_lock:
             previous = self._scoped_executor
             self._runtime_config = runtime_config
-            self._scoped_scheduler = MultiScopeScheduler(runtime_config)
+            self._scoped_scheduler = MultiScopeScheduler(runtime_config.for_agent(self.agent_id))
             self._scoped_executor = ThreadPoolExecutor(max_workers=runtime_config.global_workers)
             self._scoped_futures = {}
         if previous:
@@ -79,8 +81,13 @@ class MonitorService:
         with self._status_lock:
             if self._runtime_config is not runtime:
                 self.apply_runtime(runtime)
-        scopes = {scope.id: scope for scope in runtime.scopes}
-        snapshot = self.store.scoped_scheduler_snapshot(runtime.scopes)
+        # Server and agent processes can share one central revision snapshot,
+        # but each scheduler receives only scopes assigned to its identity.
+        agent_runtime = runtime.for_agent(self.agent_id)
+        scopes = {scope.id: scope for scope in agent_runtime.scopes}
+        if not scopes:
+            return []
+        snapshot = self.store.scoped_scheduler_snapshot(agent_runtime.scopes)
         return self.dispatch_scoped(
             snapshot,
             lambda job: self.execute_scoped(job, scopes[job.scope_id], coordinator),

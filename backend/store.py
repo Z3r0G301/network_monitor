@@ -340,6 +340,16 @@ class HostStore:
             now = time.time()
             self.db.execute("BEGIN IMMEDIATE")
             try:
+                # A scope is an identity boundary. Reassigning its collector
+                # would make historical observations appear to belong to a
+                # different machine, so transfer requires a new scope ID.
+                for scope in scopes:
+                    previous = self.db.execute(
+                        "SELECT collector_id FROM scope_scopes WHERE scope_id=?",
+                        (scope.id,),
+                    ).fetchone()
+                    if previous and previous["collector_id"] != scope.collector_id:
+                        raise ValueError("scope owner is immutable")
                 received = {scope.id for scope in scopes}
                 for scope in scopes:
                     self._upsert_scope(scope, revision, now)
@@ -347,6 +357,9 @@ class HostStore:
                     placeholders = ",".join("?" for _ in received)
                     self.db.execute(f"UPDATE scope_scopes SET enabled=0,revision=?,applied_at=? WHERE scope_id NOT IN ({placeholders})", (revision, now, *received))
                     self.db.execute(f"UPDATE scoped_hosts SET monitoring_state='PAUSED' WHERE scope_id NOT IN ({placeholders})", tuple(received))
+                else:
+                    self.db.execute("UPDATE scope_scopes SET enabled=0,revision=?,applied_at=?", (revision, now))
+                    self.db.execute("UPDATE scoped_hosts SET monitoring_state='PAUSED'")
                 self.db.commit()
             except BaseException:
                 self.db.rollback()
