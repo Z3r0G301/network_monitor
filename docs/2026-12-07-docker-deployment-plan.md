@@ -55,12 +55,13 @@
 
 ## Execution
 
-Implementation proceeds inline in the existing isolated worktree. The Docker CLI is absent in the current environment; PyYAML is available. No service, scope or live network scan is part of validation.
+Implementation proceeded in the isolated worktree. Docker Engine and Compose were installed on the Ubuntu host for live validation; service cutover preserved the existing scopes and databases. A single gateway ARP test and the existing authorized scopes verified runtime L2 behavior.
 
 ## Verification record
 
-- `python3 -m unittest tests.test_container_packaging -v`: 11 tests pass; the Compose CLI check is skipped because Docker is absent.
-- Full Python suite after the final listener-default correction: 203 tests pass; one Compose CLI test skips because Docker is absent.
-- Node suite: 81 tests pass. `py_compile`, targeted `node --check`, PyYAML manifest parsing, and `git diff --check` pass.
-- Independent review found broad default listener binds and an optional empty agent URL. Both were corrected: listeners default to loopback, Compose requires `SOC_SERVER_URL`, and the server origin has a safe loopback fallback so an agent-only host does not need server web settings. Regression coverage and LAN setup instructions were added; the follow-up review confirmed no regression.
-- Docker CLI was not available, so `docker compose config` and image build/run remain unverified here. PyYAML parsed both manifests and static contract tests pass.
+- `python3 -m unittest tests.test_container_packaging -v`: 12 tests pass, including actual `docker compose config` validation.
+- Full Python suite: 207 tests pass. Node suite: 81 tests pass. `py_compile`, targeted `node --check`, and `git diff --check` pass.
+- Docker image built successfully; container starts healthy, serves HTTP 200 on the panel listener and TLS on the agent listener. Existing admin revision 4, two enabled scopes, host inventory, and history were migrated from a verified backup.
+- Independent review found broad default listener binds and an optional empty agent URL. Both were corrected: listeners default to loopback, Compose requires `SOC_SERVER_URL`, and the server origin has a safe loopback fallback so an agent-only host does not need server web settings. Follow-up review confirmed the corrections.
+- Live validation exposed two L2 issues that static review did not: Docker's `no-new-privileges` blocked file capabilities, and `arping` rejected float deadlines such as `1.0`. The image now grants file `CAP_NET_RAW` only to `ping`/`arping` while keeping the app non-root, and formats ARP deadlines as integers. Regression tests cover both.
+- A container `arping` request and the application helper received the gateway's MAC; the monitor database recorded the gateway ARP check as UP, alongside ICMP UP. The old systemd monitor is disabled to prevent duplicate scans. A pre-cutover database backup is retained under `/var/backups/soc-discovery/`.

@@ -4,6 +4,7 @@ import time
 import unittest
 import json
 import subprocess
+from unittest.mock import patch
 from uuid import uuid4
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
@@ -638,6 +639,14 @@ process.stdout.write(JSON.stringify(queries.map(query => ({query, matches:q.matc
 
     def test_arping_parser_is_available(self):
         self.assertTrue(callable(arping_host))
+
+    def test_arping_formats_float_timeout_as_integer_deadline(self):
+        output = "Unicast reply from 192.0.2.1 [aa:bb:cc:dd:ee:ff]  0.500ms\n"
+        completed = subprocess.CompletedProcess([], 0, stdout=output, stderr="")
+        with patch("backend.probes.subprocess.run", return_value=completed) as run:
+            self.assertTrue(arping_host("192.0.2.1", "eth0", 1.0)[0])
+        command = run.call_args.args[0]
+        self.assertEqual(command[command.index("-w") + 1], "1")
 
 
 class MultiScopeSchedulerTests(unittest.TestCase):

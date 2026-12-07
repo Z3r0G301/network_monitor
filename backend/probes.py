@@ -1,6 +1,7 @@
 """Sondas de red independientes del almacenamiento y del servidor HTTP."""
 
 import json
+import math
 import re
 import socket
 import subprocess
@@ -105,10 +106,12 @@ def lookup_mac(ip, interface=None):
 def arping_host(ip, interface, timeout_seconds=1):
     """Ejecuta ARP activo y devuelve `(respondio, latencia_ms, mac)`."""
     try:
-        result = subprocess.run(["arping", "-c", "1", "-w", str(timeout_seconds), "-I", interface, ip],
+        # iputils arping accepts an integer deadline; scope profiles store floats.
+        deadline = str(max(1, math.ceil(float(timeout_seconds))))
+        result = subprocess.run(["arping", "-c", "1", "-w", deadline, "-I", interface, ip],
                                 capture_output=True, text=True,
                                 timeout=timeout_seconds + 1, check=False)
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, subprocess.TimeoutExpired, TypeError, ValueError, OverflowError):
         return False, None, None
     match = ARP_REPLY.search(result.stdout)
     if result.returncode != 0 or not match:

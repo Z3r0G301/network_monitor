@@ -15,8 +15,7 @@ services:
       - ALL
     cap_add:
       - NET_RAW
-    security_opt:
-      - no-new-privileges:true
+    # The application stays non-root; only ping/arping have file CAP_NET_RAW.
     read_only: true
     tmpfs:
       - /tmp:rw,noexec,nosuid,size=16m
@@ -89,8 +88,7 @@ services:
       - ALL
     cap_add:
       - NET_RAW
-    security_opt:
-      - no-new-privileges:true
+    # The application stays non-root; only ping/arping have file CAP_NET_RAW.
     read_only: true
     tmpfs:
       - /tmp:rw,noexec,nosuid,size=16m

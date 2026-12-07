@@ -134,6 +134,8 @@ Tanto server como agent reciben únicamente `CAP_NET_RAW`, requieren `ping`,
 `iproute2` y `arping`, y no usan `privileged` ni `NET_ADMIN`. Un agente L2 debe
 tener la interfaz física correspondiente en el host Linux. Limita el puerto
 8443 en el firewall a las direcciones de los agentes enrolados.
+El proceso principal sigue siendo no root; `ping` y `arping` son los únicos
+binarios con file capability `CAP_NET_RAW`, necesaria para que ICMP/ARP funcionen.
 
 ## Scopes L2 y L3
 

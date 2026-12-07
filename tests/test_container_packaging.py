@@ -60,6 +60,15 @@ class ContainerPackagingTests(unittest.TestCase):
                 self.assertNotIn("privileged", service)
                 self.assertNotIn("ports", service)
 
+    def test_raw_socket_capability_is_limited_to_probe_binaries(self):
+        for service in (self.server, self.agent):
+            with self.subTest(service=service):
+                self.assertNotIn("no-new-privileges:true", service.get("security_opt", []))
+        dockerfile = (ROOT / "Dockerfile").read_text()
+        self.assertIn("libcap2-bin", dockerfile)
+        self.assertIn("setcap cap_net_raw+ep /usr/bin/ping", dockerfile)
+        self.assertIn("setcap cap_net_raw+ep /usr/bin/arping", dockerfile)
+
     def test_network_listeners_default_to_loopback(self):
         self.assertIn("127.0.0.1", self.server["environment"]["SOC_BIND"])
         agent_bind = self.server["command"][self.server["command"].index("--agent-bind") + 1]
