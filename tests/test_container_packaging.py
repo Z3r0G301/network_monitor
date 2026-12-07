@@ -77,8 +77,10 @@ class ContainerPackagingTests(unittest.TestCase):
         self.assertIn("--public-origin", self.server["command"])
         public_origin = self.server["command"][self.server["command"].index("--public-origin") + 1]
         self.assertIn("127.0.0.1", public_origin)
-        for argument in ("--bind", "--port", "--agent-bind", "--agent-port", "--tls-cert", "--tls-key"):
+        for argument in ("--bind", "--port", "--agent-bind", "--agent-port", "--interface", "--tls-cert", "--tls-key"):
             self.assertIn(argument, self.server["command"])
+        interface = self.server["command"][self.server["command"].index("--interface") + 1]
+        self.assertIn("SOC_INTERFACE", interface)
 
     def test_server_healthcheck_command_is_valid_python(self):
         code = self.server["healthcheck"]["test"][-1]

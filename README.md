@@ -64,7 +64,8 @@ garantizado.
    configúralos a la IP LAN del servidor o `0.0.0.0`; restringe el firewall
    para permitir el panel solo desde la red administradora y 8443 solo desde
    los agentes autorizados. Con `network_mode: host`, los puertos se escuchan
-   directamente en el host y no se configuran bajo `ports` en Compose.
+   directamente en el host y no se configuran bajo `ports` en Compose. Ajusta
+   `SOC_INTERFACE` a la interfaz física que muestra `ip -brief address`.
 2. Crea o instala el certificado TLS antes de arrancar. Para una prueba local
    con IP, reemplaza la dirección en este ejemplo y en `SOC_PUBLIC_ORIGIN`:
 

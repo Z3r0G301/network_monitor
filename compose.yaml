@@ -9,6 +9,7 @@ services:
     environment:
       SOC_BIND: ${SOC_BIND:-127.0.0.1}
       SOC_WEB_PORT: ${SOC_WEB_PORT:-8088}
+      SOC_INTERFACE: ${SOC_INTERFACE:-eth0}
     network_mode: host
     cap_drop:
       - ALL
@@ -46,7 +47,7 @@ services:
       - --network
       - 192.0.2.0/24
       - --interface
-      - eth0
+      - ${SOC_INTERFACE:-eth0}
       - --bootstrap-disabled
       - --tls-cert
       - /run/tls/server-leaf.crt
